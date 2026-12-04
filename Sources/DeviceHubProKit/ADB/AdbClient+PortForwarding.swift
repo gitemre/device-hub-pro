@@ -50,4 +50,15 @@ extension AdbClient {
             throw AdbError.commandFailed(arguments: arguments, exitCode: result.exitCode, message: result.standardErrorText)
         }
     }
+
+    /// Whether the adb server currently holds any `forward` rule on any device
+    /// (`adb forward --list`, which queries `host:list-forward`). External
+    /// tooling such as `flutter run` and `scrcpy` rely on active forwards,
+    /// which an `adb kill-server` would drop.
+    public func hasActivePortForwards() async -> Bool {
+        guard let output = try? await run(["forward", "--list"], timeout: .seconds(5)) else {
+            return false
+        }
+        return !PortForwarding.rules(from: output, direction: .forward).isEmpty
+    }
 }
