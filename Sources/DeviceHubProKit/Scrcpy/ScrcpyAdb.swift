@@ -60,7 +60,7 @@ extension AdbClient {
 
     /// The display size `wm size` reports for `serial`, in the display's
     /// natural orientation (the override size when one is set), or nil.
-    func naturalDisplaySize(serial: String, within timeout: Duration) async -> (width: Int, height: Int)? {
+    public func naturalDisplaySize(serial: String, within timeout: Duration = .seconds(5)) async -> (width: Int, height: Int)? {
         guard let output = try? await run(
             PhysicalInput.displaySizeArguments(serial: serial),
             within: timeout

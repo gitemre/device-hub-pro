@@ -60,6 +60,9 @@ final class AppPreferences {
         static let softKeyboardHintShown = "softKeyboardHintShown"
         static let iosPlatformCardDismissed = "iosPlatformCardDismissed"
         static let iphoneCardDismissed = "iphoneCardDismissed"
+        static let mcpServerEnabled = "mcpServerEnabled"
+        static let mcpAllowControlActions = "mcpAllowControlActions"
+        static let mcpAllowPhysicalDevices = "mcpAllowPhysicalDevices"
 
         /// Every key, in the order above.
         static let all = [
@@ -106,6 +109,9 @@ final class AppPreferences {
             softKeyboardHintShown,
             iosPlatformCardDismissed,
             iphoneCardDismissed,
+            mcpServerEnabled,
+            mcpAllowControlActions,
+            mcpAllowPhysicalDevices,
         ]
     }
 
@@ -257,6 +263,18 @@ final class AppPreferences {
     private(set) var captureFolderPath: String
     /// Whether the one-time keyboard tip was shown. Persisted.
     private(set) var softKeyboardHintShown: Bool
+    /// Opt-in master switch for the local AI Agents (MCP & CLI) Unix socket
+    /// server. Off by default: off means no socket is opened. Persisted.
+    private(set) var mcpServerEnabled: Bool
+    /// Opt-in switch allowing AI agents to perform Phase 2 control actions
+    /// (tap/swipe/type/buttons, app lifecycle, virtual device boot/shutdown,
+    /// device controls). Off by default: off keeps the agent surface read-only.
+    /// Persisted.
+    private(set) var mcpAllowControlActions: Bool
+    /// Opt-in scope switch allowing AI agents to inspect connected physical
+    /// Android phones and enabled physical Apple devices. Off by default.
+    /// Persisted.
+    private(set) var mcpAllowPhysicalDevices: Bool
 
     /// The chosen capture folder when it names a folder that exists now, else
     /// nil (the default applies: a folder that was removed or an unmounted
@@ -323,6 +341,9 @@ final class AppPreferences {
         xcodeHintDismissed = defaults.bool(forKey: Keys.xcodeHintDismissed)
         iosPlatformCardDismissed = defaults.bool(forKey: Keys.iosPlatformCardDismissed)
         iphoneCardDismissed = defaults.bool(forKey: Keys.iphoneCardDismissed)
+        mcpServerEnabled = defaults.object(forKey: Keys.mcpServerEnabled) as? Bool ?? false
+        mcpAllowControlActions = defaults.object(forKey: Keys.mcpAllowControlActions) as? Bool ?? false
+        mcpAllowPhysicalDevices = defaults.object(forKey: Keys.mcpAllowPhysicalDevices) as? Bool ?? false
 
         if let raw = defaults.string(forKey: Keys.emulatorAudioMode),
            let mode = EmulatorAudioMode(rawValue: raw) {
@@ -592,6 +613,21 @@ final class AppPreferences {
         } else {
             defaults.removeObject(forKey: Keys.simulatorDevicectlProbe)
         }
+    }
+
+    func setMcpServerEnabled(_ enabled: Bool) {
+        mcpServerEnabled = enabled
+        defaults.set(enabled, forKey: Keys.mcpServerEnabled)
+    }
+
+    func setMcpAllowControlActions(_ allowed: Bool) {
+        mcpAllowControlActions = allowed
+        defaults.set(allowed, forKey: Keys.mcpAllowControlActions)
+    }
+
+    func setMcpAllowPhysicalDevices(_ allowed: Bool) {
+        mcpAllowPhysicalDevices = allowed
+        defaults.set(allowed, forKey: Keys.mcpAllowPhysicalDevices)
     }
 }
 

@@ -70,9 +70,13 @@ enum AgentActions {
     static var lastEmptyScan: (at: TimeInterval, refs: [String])?
     static let emptyScanReuse: TimeInterval = 1.0
 
+    static func invalidateEmptyScan() {
+        lastEmptyScan = nil
+    }
+
     /// Which app the coordinates of a tap or swipe are resolved against. `ref` wins; else the
     /// first of `refs` in the foreground (the sticky one first); else Springboard.
-    static func reference(_ body: [String: Any]) -> (app: XCUIApplication, id: String)? {
+    static func reference(_ body: [String: Any], emptyScanTTL: TimeInterval = emptyScanReuse) -> (app: XCUIApplication, id: String)? {
         if let id = body["ref"] as? String {
             guard let a = app(id) else { return nil }
             return (a, id)
@@ -83,7 +87,7 @@ enum AgentActions {
                 return (a, sticky)
             }
             let now = ProcessInfo.processInfo.systemUptime
-            if let scan = lastEmptyScan, scan.refs == usable, now - scan.at < emptyScanReuse {
+            if let scan = lastEmptyScan, scan.refs == usable, now - scan.at < emptyScanTTL {
                 lastForegroundRef = nil
                 return (springboard, springboardID)
             }
@@ -185,10 +189,21 @@ enum AgentActions {
             let target = coordinate(ref.app, x, y)
             let m1 = CACurrentMediaTime()
             let t0 = Date().timeIntervalSince1970  // phone clock, for the touch-delivery measurement
-            defer { lastTapCall = t0 }
-            if let d = number(body, "doubleTap"), d != 0 { target.doubleTap() }
-            else if let hold = number(body, "hold"), hold > 0 { target.press(forDuration: hold) }
-            else { target.tap() }
+            defer {
+                lastTapCall = t0
+                invalidateEmptyScan()
+            }
+            let hold = number(body, "hold") ?? 0
+            let doubleTap = (number(body, "doubleTap") ?? 0) != 0
+            let requestedCount = Int(number(body, "count") ?? 1)
+            let effectiveCount = max(1, min(3, doubleTap ? 2 : requestedCount))
+            if hold > 0 {
+                for _ in 0..<effectiveCount { target.press(forDuration: hold) }
+            } else if effectiveCount == 2 {
+                target.doubleTap()
+            } else {
+                for _ in 0..<effectiveCount { target.tap() }
+            }
             let m2 = CACurrentMediaTime()
             return .json(["ok": true, "t0": t0, "ref": ref.id,
                           "timing": ["resolveMs": milliseconds(m0, m1), "actionMs": milliseconds(m1, m2)]])
@@ -202,6 +217,7 @@ enum AgentActions {
             guard let ref = reference(body) else { return .error(400, "ref refused") }
             let from = coordinate(ref.app, x1, y1), to = coordinate(ref.app, x2, y2)
             let m1 = CACurrentMediaTime()
+            defer { invalidateEmptyScan() }
             // Public API: a press of 0.05 s then a drag at the velocity that covers the distance in `duration`.
             from.press(forDuration: 0.05, thenDragTo: to,
                        withVelocity: XCUIGestureVelocity(rawValue: CGFloat(max(dist / duration, 1))),
@@ -212,17 +228,33 @@ enum AgentActions {
 
         case ("POST", "/type"):
             guard let text = body["text"] as? String else { return .error(400, "text required") }
-            let bundle = body["bundleId"] as? String
-            if let bundle, isRefused(bundle) { return .error(400, "bundleId refused") }
-            let app = bundle.flatMap { app($0) } ?? springboard
+            let targetRef: (app: XCUIApplication, id: String)
+            if let bundle = body["bundleId"] as? String {
+                if isRefused(bundle) { return .error(400, "bundleId refused") }
+                targetRef = (app(bundle) ?? springboard, bundle)
+            } else if let resolved = reference(body, emptyScanTTL: 0.5) {
+                targetRef = resolved
+            } else {
+                return .error(400, "ref refused")
+            }
+            defer { invalidateEmptyScan() }
             // typeText raises an XCTest issue when nothing has keyboard focus; refuse first.
-            if !app.keyboards.firstMatch.exists && !springboard.keyboards.firstMatch.exists {
+            let typingApp: XCUIApplication
+            let typingRefID: String
+            if targetRef.app.keyboards.firstMatch.exists {
+                typingApp = targetRef.app
+                typingRefID = targetRef.id
+            } else if targetRef.id != springboardID && springboard.keyboards.firstMatch.exists {
+                typingApp = springboard
+                typingRefID = springboardID
+            } else {
                 return .error(409, "no keyboard is showing")
             }
-            app.typeText(text)
-            return .json(["ok": true, "chars": text.count])
+            typingApp.typeText(text)
+            return .json(["ok": true, "chars": text.count, "ref": typingRefID])
 
         case ("POST", "/button"):
+            defer { invalidateEmptyScan() }
             switch body["name"] as? String {
             case "home": XCUIDevice.shared.press(.home)
             case "volumeUp": XCUIDevice.shared.press(.volumeUp)
@@ -240,6 +272,7 @@ enum AgentActions {
             return .json(["ok": true])
 
         case ("POST", "/appSwitcher"):
+            defer { invalidateEmptyScan() }
             // Public XCUICoordinate gesture: a swipe up from the bottom edge to about the middle
             // of the screen, held there, which opens the App Switcher on a phone with the
             // gesture home indicator.
@@ -247,6 +280,9 @@ enum AgentActions {
             let end = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.8)
             return .json(["ok": true])
+
+        case ("POST", "/tree"):
+            return handleTree(body)
 
         case ("GET", "/orientation"):
             return .json(["value": orientationName(XCUIDevice.shared.orientation)])
@@ -311,6 +347,341 @@ enum AgentActions {
 
         default:
             return .error(404, "not found")
+        }
+    }
+
+    // MARK: - Public XCTest UI Tree (POST /tree)
+
+    private static let maxTreeStringLength = 512
+    private static let redactedPlaceholder = "[redacted]"
+    private static let safeKeyboardButtonLabels: Set<String> = [
+        "return", "done", "search", "go", "next", "send", "join", "route",
+        "continue", "dismiss", "hide keyboard", "emoji", "dictation", "next keyboard",
+        "shift", "delete", "more", "numbers", "letters",
+    ]
+
+    private struct BFSNode {
+        let snapshot: any XCUIElementSnapshot
+        let parentIndex: Int?
+        let depth: Int
+        let parentSecure: Bool
+        let inKeyboard: Bool
+    }
+
+    /// Probes SpringBoard for an active system alert inside a nested `XCTExpectFailure`
+    /// so benign XCTest issues never turn a valid foreground app snapshot into HTTP 500.
+    private static func probeSpringboardAlertSnapshot() -> (any XCUIElementSnapshot)? {
+        var found: (any XCUIElementSnapshot)?
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        options.issueMatcher = { _ in true }
+        XCTExpectFailure("optional springboard alert probe", options: options) {
+            let alert = springboard.alerts.firstMatch
+            if alert.exists {
+                found = try? alert.snapshot()
+            }
+        }
+        return found
+    }
+
+    private static func handleTree(_ body: [String: Any]) -> HTTPResponse {
+        let start = CACurrentMediaTime()
+        let maxDepth = max(1, min(50, Int(number(body, "maxDepth") ?? 50)))
+        let maxNodes = max(1, min(1500, Int(number(body, "maxNodes") ?? 1500)))
+        let includeAlerts = (body["includeAlerts"] as? Bool) ?? true
+
+        guard let ref = reference(body, emptyScanTTL: 0.5) else {
+            return .error(400, "ref refused")
+        }
+
+        let primarySnapshot: any XCUIElementSnapshot
+        do {
+            primarySnapshot = try ref.app.snapshot()
+        } catch {
+            return .error(500, "snapshot failed: \(error.localizedDescription)")
+        }
+
+        var rootSnapshots: [any XCUIElementSnapshot] = [primarySnapshot]
+        if includeAlerts && ref.id != springboardID {
+            if let alertSnap = probeSpringboardAlertSnapshot() {
+                rootSnapshots.append(alertSnap)
+            }
+        }
+
+        // Pass 1: BFS collection capped by maxNodes & maxDepth so shallow visible
+        // controls are always captured before deep scrollable subtrees exhaust budget.
+        var items: [BFSNode] = []
+        var rootIndices: [Int] = []
+        var truncated = false
+        var hasFocusedSecureField = false
+
+        for rootSnap in rootSnapshots {
+            guard items.count < maxNodes else {
+                truncated = true
+                break
+            }
+            let idx = items.count
+            rootIndices.append(idx)
+            let isKeyboard = rootSnap.elementType == .keyboard
+            items.append(BFSNode(
+                snapshot: rootSnap,
+                parentIndex: nil,
+                depth: 0,
+                parentSecure: false,
+                inKeyboard: isKeyboard
+            ))
+            if rootSnap.elementType == .secureTextField && rootSnap.hasFocus {
+                hasFocusedSecureField = true
+            }
+        }
+
+        var cursor = 0
+        while cursor < items.count {
+            let current = items[cursor]
+            let children = current.snapshot.children
+            if !children.isEmpty {
+                if current.depth >= maxDepth {
+                    truncated = true
+                } else {
+                    let childParentSecure = current.parentSecure || (current.snapshot.elementType == .secureTextField)
+                    for child in children {
+                        if items.count >= maxNodes {
+                            truncated = true
+                            break
+                        }
+                        let childInKeyboard = current.inKeyboard || (child.elementType == .keyboard)
+                        if child.elementType == .secureTextField && child.hasFocus {
+                            hasFocusedSecureField = true
+                        }
+                        items.append(BFSNode(
+                            snapshot: child,
+                            parentIndex: cursor,
+                            depth: current.depth + 1,
+                            parentSecure: childParentSecure,
+                            inKeyboard: childInKeyboard
+                        ))
+                    }
+                }
+            }
+            cursor += 1
+        }
+
+        // Pass 2: Build compact JSON dictionaries bottom-up while preserving child order.
+        var orderedChildren: [Int: [Int]] = [:]
+        for index in 0..<items.count {
+            if let parentIndex = items[index].parentIndex {
+                orderedChildren[parentIndex, default: []].append(index)
+            }
+        }
+        var serialized = [[String: Any]](repeating: [:], count: items.count)
+        for index in stride(from: items.count - 1, through: 0, by: -1) {
+            let childDicts = (orderedChildren[index] ?? []).map { serialized[$0] }
+            serialized[index] = serializeSnapshotNode(
+                items[index],
+                children: childDicts,
+                hasFocusedSecureField: hasFocusedSecureField
+            )
+        }
+        let roots = rootIndices.map { serialized[$0] }
+
+        let rootFrame = finiteFrame(primarySnapshot.frame) ?? finiteFrame(springboard.frame) ?? [0, 0, 0, 0]
+        let rawScale = Double(UIScreen.main.scale)
+        let scale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
+        let elapsedMs = max(0, Int(milliseconds(start, CACurrentMediaTime()).rounded()))
+
+        return .json([
+            "ok": true,
+            "ref": ref.id,
+            "orientation": orientationName(XCUIDevice.shared.orientation),
+            "rootWidth": rootFrame[2],
+            "rootHeight": rootFrame[3],
+            "scale": scale,
+            "totalVisited": items.count,
+            "truncated": truncated,
+            "elapsedMs": elapsedMs,
+            "roots": roots,
+        ])
+    }
+
+    private static func serializeSnapshotNode(
+        _ item: BFSNode,
+        children: [[String: Any]],
+        hasFocusedSecureField: Bool
+    ) -> [String: Any] {
+        let snap = item.snapshot
+        let type = snap.elementType
+        let isSecureSelf = (type == .secureTextField)
+        let isSecureDescendant = item.parentSecure
+        let isSecure = isSecureSelf || isSecureDescendant
+
+        var node: [String: Any] = [
+            "type": elementTypeName(type),
+        ]
+
+        if let frame = finiteFrame(snap.frame) {
+            node["frame"] = frame
+        }
+        if !snap.isEnabled {
+            node["enabled"] = false
+        }
+        if snap.isSelected {
+            node["selected"] = true
+        }
+        if snap.hasFocus {
+            node["focused"] = true
+        }
+        if isSecure {
+            node["secure"] = true
+        }
+
+        // Software keyboard AutoFill / QuickType protection:
+        // Strip text from non-key prediction/AutoFill nodes inside `.keyboard`
+        // (prevents live SMS 2FA OTPs and iCloud Keychain suggestions from leaking).
+        let isKeyboardNonKey = item.inKeyboard && type != .keyboard && type != .key
+        let isAllowedKeyboardButton: Bool = {
+            guard isKeyboardNonKey else { return false }
+            let candidate = (snap.identifier.isEmpty ? snap.label : snap.identifier)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return safeKeyboardButtonLabels.contains(candidate)
+        }()
+
+        let rawID = sanitizeString(snap.identifier)
+        let rawLabel = sanitizeString(snap.label)
+        let rawTitle = sanitizeString(snap.title)
+        let rawValue = extractValue(snap.value)
+        let rawPlaceholder = sanitizeString(snap.placeholderValue)
+
+        if isSecureDescendant {
+            if let rawID { node["id"] = rawID }
+            if rawLabel != nil { node["label"] = redactedPlaceholder }
+            if rawTitle != nil { node["title"] = redactedPlaceholder }
+            if rawValue != nil { node["value"] = redactedPlaceholder }
+        } else if isSecureSelf {
+            if let rawID { node["id"] = rawID }
+            if let rawLabel { node["label"] = rawLabel }
+            if let rawTitle { node["title"] = rawTitle }
+            if let rawPlaceholder { node["placeholder"] = rawPlaceholder }
+            // Redact any non-empty secure field value (including bullet strings so length never leaks).
+            if rawValue != nil { node["value"] = redactedPlaceholder }
+        } else if isKeyboardNonKey && !isAllowedKeyboardButton {
+            // Strip QuickType / SMS OTP / Keychain AutoFill text completely.
+        } else if item.inKeyboard && type == .key && hasFocusedSecureField {
+            // While a secure field has focus, suppress key value/popup state to prevent PIN/password snooping.
+            if let rawID { node["id"] = rawID }
+            if let rawLabel { node["label"] = rawLabel }
+        } else {
+            if let rawID { node["id"] = rawID }
+            if let rawLabel { node["label"] = rawLabel }
+            if let rawTitle { node["title"] = rawTitle }
+            if let rawValue { node["value"] = rawValue }
+            if let rawPlaceholder { node["placeholder"] = rawPlaceholder }
+        }
+
+        if !children.isEmpty {
+            node["children"] = children
+        }
+        return node
+    }
+
+    private static func finiteFrame(_ rect: CGRect) -> [Double]? {
+        guard !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite
+        else { return nil }
+        return [Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)]
+    }
+
+    private static func sanitizeString(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let cleaned = raw.replacingOccurrences(of: "\0", with: "")
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count <= maxTreeStringLength { return cleaned }
+        return String(cleaned.prefix(maxTreeStringLength)) + "…"
+    }
+
+    private static func extractValue(_ raw: Any?) -> String? {
+        guard let raw else { return nil }
+        if let text = raw as? String {
+            return sanitizeString(text)
+        }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue ? "1" : "0"
+            }
+            let doubleValue = number.doubleValue
+            guard doubleValue.isFinite else { return nil }
+            return sanitizeString(number.stringValue)
+        }
+        return nil
+    }
+
+    private static func elementTypeName(_ type: XCUIElement.ElementType) -> String {
+        switch type {
+        case .application: return "application"
+        case .window: return "window"
+        case .sheet: return "sheet"
+        case .alert: return "alert"
+        case .dialog: return "dialog"
+        case .button: return "button"
+        case .radioButton: return "radioButton"
+        case .radioGroup: return "radioGroup"
+        case .checkBox: return "checkBox"
+        case .disclosureTriangle: return "disclosureTriangle"
+        case .popUpButton: return "popUpButton"
+        case .comboBox: return "comboBox"
+        case .menuButton: return "menuButton"
+        case .toolbarButton: return "toolbarButton"
+        case .popover: return "popover"
+        case .keyboard: return "keyboard"
+        case .key: return "key"
+        case .navigationBar: return "navigationBar"
+        case .tabBar: return "tabBar"
+        case .tabGroup: return "tabGroup"
+        case .toolbar: return "toolbar"
+        case .statusBar: return "statusBar"
+        case .table: return "table"
+        case .tableRow: return "tableRow"
+        case .tableColumn: return "tableColumn"
+        case .outline: return "outline"
+        case .outlineRow: return "outlineRow"
+        case .browser: return "browser"
+        case .collectionView: return "collectionView"
+        case .slider: return "slider"
+        case .pageIndicator: return "pageIndicator"
+        case .progressIndicator: return "progressIndicator"
+        case .activityIndicator: return "activityIndicator"
+        case .segmentedControl: return "segmentedControl"
+        case .picker: return "picker"
+        case .pickerWheel: return "pickerWheel"
+        case .switch: return "switch"
+        case .toggle: return "toggle"
+        case .link: return "link"
+        case .image: return "image"
+        case .icon: return "icon"
+        case .searchField: return "searchField"
+        case .scrollView: return "scrollView"
+        case .scrollBar: return "scrollBar"
+        case .staticText: return "staticText"
+        case .textField: return "textField"
+        case .secureTextField: return "secureTextField"
+        case .datePicker: return "datePicker"
+        case .textView: return "textView"
+        case .menu: return "menu"
+        case .menuItem: return "menuItem"
+        case .menuBar: return "menuBar"
+        case .menuBarItem: return "menuBarItem"
+        case .map: return "map"
+        case .webView: return "webView"
+        case .cell: return "cell"
+        case .layoutArea: return "layoutArea"
+        case .layoutItem: return "layoutItem"
+        case .handle: return "handle"
+        case .stepper: return "stepper"
+        case .tab: return "tab"
+        case .group: return "group"
+        case .other: return "other"
+        default: return "other"
         }
     }
 }

@@ -289,6 +289,12 @@ extension SimulatorBridging {
     public func makeScreen(for address: SimulatorAddress) throws -> any SimulatorScreenBridging {
         try makeScreen(for: address, screenID: 0)
     }
+
+    /// Accessibility tree reader for a booted simulator; a test double that does
+    /// not override this throws `.apiUnavailable`.
+    public func makeAccessibility(for address: SimulatorAddress) throws -> any SimulatorAccessibilityBridging {
+        throw SimulatorBridgeError(.apiUnavailable, "this bridge has no accessibility reader")
+    }
 }
 
 public protocol SimulatorBridging: Sendable {
@@ -312,6 +318,9 @@ public protocol SimulatorBridging: Sendable {
     /// (Simulate Hardware Keyboard): connected, iOS hides its software
     /// keyboard. There is no reading it back.
     func setHardwareKeyboard(connected: Bool, for address: SimulatorAddress) throws
+    /// Reads the booted simulator's frontmost accessibility tree over
+    /// CoreSimulatorBridge's accessibility XPC service.
+    func makeAccessibility(for address: SimulatorAddress) throws -> any SimulatorAccessibilityBridging
 }
 
 extension SimulatorBridging {
@@ -456,6 +465,123 @@ public protocol SimulatorGSEventBridging: AnyObject, Sendable {
     func sendLock() throws
 }
 
+// MARK: - Accessibility bridge protocol & value types
+
+/// Kill-switch policy for iOS Simulator accessibility tree reads.
+public enum SimulatorAccessibility {
+    public static let disableVariable = "DHP_DISABLE_SIMULATOR_ACCESSIBILITY"
+
+    public static func isDisabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[disableVariable] == "1" || environment[BridgeCompatibility.disableVariable] == "1"
+    }
+}
+
+/// Main-queue-safe cancellation handle for an in-flight simulator accessibility read.
+public protocol SimulatorAccessibilityCancelHandle: AnyObject, Sendable {
+    func cancel()
+    var isCancelled: Bool { get }
+}
+
+/// Plain-value accessibility node read from a booted iOS simulator.
+public struct SimulatorAccessibilityNode: Sendable, Equatable {
+    public var pid: Int32
+    public var objectID: UInt64
+    public var frame: CGRect?
+    public var roleCode: Int
+    public var subroleCode: Int
+    public var isRemoteElement: Bool
+    public var label: String?
+    public var value: String?
+    public var identifier: String?
+    public var placeholder: String?
+    public var help: String?
+    public var roleDescription: String?
+    public var traits: UInt64
+    public var enabled: Bool
+    public var focused: Bool
+    public var selected: Bool
+    public var expanded: Bool
+    public var secure: Bool
+    public var children: [SimulatorAccessibilityNode]
+
+    public init(
+        pid: Int32 = 0,
+        objectID: UInt64 = 0,
+        frame: CGRect? = nil,
+        roleCode: Int = 0,
+        subroleCode: Int = 0,
+        isRemoteElement: Bool = false,
+        label: String? = nil,
+        value: String? = nil,
+        identifier: String? = nil,
+        placeholder: String? = nil,
+        help: String? = nil,
+        roleDescription: String? = nil,
+        traits: UInt64 = 0,
+        enabled: Bool = true,
+        focused: Bool = false,
+        selected: Bool = false,
+        expanded: Bool = false,
+        secure: Bool = false,
+        children: [SimulatorAccessibilityNode] = []
+    ) {
+        self.pid = pid
+        self.objectID = objectID
+        self.frame = frame
+        self.roleCode = roleCode
+        self.subroleCode = subroleCode
+        self.isRemoteElement = isRemoteElement
+        self.label = label
+        self.value = value
+        self.identifier = identifier
+        self.placeholder = placeholder
+        self.help = help
+        self.roleDescription = roleDescription
+        self.traits = traits
+        self.enabled = enabled
+        self.focused = focused
+        self.selected = selected
+        self.expanded = expanded
+        self.secure = secure
+        self.children = children
+    }
+}
+
+/// Raw snapshot returned by `SimulatorAccessibilityBridging`.
+public struct SimulatorAccessibilitySnapshot: Sendable, Equatable {
+    public var roots: [SimulatorAccessibilityNode]
+    public var visitedCount: Int
+    public var truncated: Bool
+    public var elapsedMilliseconds: Double
+
+    public init(
+        roots: [SimulatorAccessibilityNode],
+        visitedCount: Int,
+        truncated: Bool = false,
+        elapsedMilliseconds: Double = 0
+    ) {
+        self.roots = roots
+        self.visitedCount = visitedCount
+        self.truncated = truncated
+        self.elapsedMilliseconds = elapsedMilliseconds
+    }
+}
+
+/// Reads the frontmost accessibility hierarchy of one booted simulator.
+public protocol SimulatorAccessibilityBridging: AnyObject, Sendable {
+    func makeCancelHandle() -> any SimulatorAccessibilityCancelHandle
+    func readFrontmostTree(
+        displayID: UInt32,
+        maxDepth: Int,
+        maxNodes: Int,
+        elementTimeout: TimeInterval,
+        queryTimeout: TimeInterval,
+        cancelHandle: (any SimulatorAccessibilityCancelHandle)?
+    ) throws -> SimulatorAccessibilitySnapshot
+}
+
 // MARK: - Test fake
 
 /// A scriptable `SimulatorBridging` for tests: records every call, lets a test
@@ -479,6 +605,12 @@ public final class FakeSimulatorBridge: SimulatorBridging {
         public var gsEventError: SimulatorBridgeError?
         /// How long each input send takes (a busy guest).
         public var sendDelay: TimeInterval = 0
+        /// Accessibility tree returned by `FakeSimulatorAccessibility`.
+        public var accessibilitySnapshot = SimulatorAccessibilitySnapshot(roots: [], visitedCount: 0)
+        /// Error thrown by `FakeSimulatorAccessibility.readFrontmostTree`.
+        public var accessibilityError: SimulatorBridgeError?
+        /// Optional delay before returning from `FakeSimulatorAccessibility`.
+        public var accessibilityReadDelay: TimeInterval = 0
 
         public init() {}
     }
@@ -490,6 +622,7 @@ public final class FakeSimulatorBridge: SimulatorBridging {
         var screens: [FakeSimulatorScreen] = []
         var inputs: [FakeSimulatorInput] = []
         var gsEvents: [FakeSimulatorGSEvents] = []
+        var accessibilityReaders: [FakeSimulatorAccessibility] = []
     }
 
     private let state: Mutex<State>
@@ -511,10 +644,12 @@ public final class FakeSimulatorBridge: SimulatorBridging {
         let own = state.withLock { $0.mainThreadCalls }
         return own + screens.reduce(0) { $0 + $1.mainThreadCalls } + inputs.reduce(0) { $0 + $1.mainThreadCalls }
             + gsEvents.reduce(0) { $0 + $1.mainThreadCalls }
+            + accessibilityReaders.reduce(0) { $0 + $1.mainThreadCalls }
     }
     public var screens: [FakeSimulatorScreen] { state.withLock { $0.screens } }
     public var inputs: [FakeSimulatorInput] { state.withLock { $0.inputs } }
     public var gsEvents: [FakeSimulatorGSEvents] { state.withLock { $0.gsEvents } }
+    public var accessibilityReaders: [FakeSimulatorAccessibility] { state.withLock { $0.accessibilityReaders } }
 
     private func noteCall() {
         if Thread.isMainThread { state.withLock { $0.mainThreadCalls += 1 } }
@@ -560,6 +695,15 @@ public final class FakeSimulatorBridge: SimulatorBridging {
         let events = FakeSimulatorGSEvents(address: address, error: configuration.gsEventError)
         state.withLock { $0.gsEvents.append(events) }
         return events
+    }
+
+    public func makeAccessibility(for address: SimulatorAddress) throws -> any SimulatorAccessibilityBridging {
+        noteCall()
+        let reader = FakeSimulatorAccessibility(address: address) { [weak self] in
+            self?.configuration ?? FakeSimulatorBridge.Configuration()
+        }
+        state.withLock { $0.accessibilityReaders.append(reader) }
+        return reader
     }
 }
 
@@ -833,5 +977,86 @@ public final class FakeSimulatorGSEvents: SimulatorGSEventBridging {
 
     public func sendLock() throws {
         try record(.lock)
+    }
+}
+
+/// Fake cancel handle for `FakeSimulatorAccessibility`.
+public final class FakeSimulatorAccessibilityCancelHandle: SimulatorAccessibilityCancelHandle {
+    private let cancelled = Mutex(false)
+    public init() {}
+    public func cancel() { cancelled.withLock { $0 = true } }
+    public var isCancelled: Bool { cancelled.withLock { $0 } }
+}
+
+/// Fake accessibility reader backed by `FakeSimulatorBridge.configuration`.
+public final class FakeSimulatorAccessibility: SimulatorAccessibilityBridging {
+    public struct RequestRecord: Sendable, Equatable {
+        public let displayID: UInt32
+        public let maxDepth: Int
+        public let maxNodes: Int
+        public let queryTimeout: TimeInterval
+    }
+
+    public let address: SimulatorAddress
+    private let configurationProvider: @Sendable () -> FakeSimulatorBridge.Configuration
+
+    private struct State {
+        var requests: [RequestRecord] = []
+        var mainThreadCalls = 0
+    }
+    private let state = Mutex(State())
+
+    init(
+        address: SimulatorAddress,
+        configurationProvider: @escaping @Sendable () -> FakeSimulatorBridge.Configuration
+    ) {
+        self.address = address
+        self.configurationProvider = configurationProvider
+    }
+
+    public var requests: [RequestRecord] { state.withLock { $0.requests } }
+    var mainThreadCalls: Int { state.withLock { $0.mainThreadCalls } }
+
+    public func makeCancelHandle() -> any SimulatorAccessibilityCancelHandle {
+        FakeSimulatorAccessibilityCancelHandle()
+    }
+
+    public func readFrontmostTree(
+        displayID: UInt32,
+        maxDepth: Int,
+        maxNodes: Int,
+        elementTimeout: TimeInterval,
+        queryTimeout: TimeInterval,
+        cancelHandle: (any SimulatorAccessibilityCancelHandle)?
+    ) throws -> SimulatorAccessibilitySnapshot {
+        let onMain = Thread.isMainThread
+        state.withLock { state in
+            if onMain { state.mainThreadCalls += 1 }
+            state.requests.append(RequestRecord(
+                displayID: displayID,
+                maxDepth: maxDepth,
+                maxNodes: maxNodes,
+                queryTimeout: queryTimeout
+            ))
+        }
+        let config = configurationProvider()
+        if config.accessibilityReadDelay > 0 {
+            let step = 0.01
+            var waited = 0.0
+            while waited < config.accessibilityReadDelay {
+                if cancelHandle?.isCancelled == true {
+                    throw SimulatorBridgeError(.cancelled, "fake: accessibility read cancelled")
+                }
+                Thread.sleep(forTimeInterval: min(step, config.accessibilityReadDelay - waited))
+                waited += step
+            }
+        }
+        if cancelHandle?.isCancelled == true {
+            throw SimulatorBridgeError(.cancelled, "fake: accessibility read cancelled")
+        }
+        if let error = config.accessibilityError {
+            throw error
+        }
+        return config.accessibilitySnapshot
     }
 }

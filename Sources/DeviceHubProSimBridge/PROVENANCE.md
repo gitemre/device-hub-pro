@@ -127,6 +127,23 @@ the keyboard and disconnects it again; the same test sends ⌘A and ⌘C as capt
 | YES with keyboard type 0 connects the hardware keyboard: in a focused field iOS hides its software keyboard; NO disconnects it and the software keyboard shows again | behaviour | runtime-observed, CoreSimulator 1174.9.2, iPhone Duo on iOS 27.1 (24A94232), 2026-10-10 |
 | A simulator `simctl boot` started has it disconnected | behaviour | same |
 
+## Accessibility tree (`AQSBAccessibility.m`)
+
+AI Agent UI/accessibility tree inspection (`get_ui_tree`, `tap_element`, `wait_for_element` on iOS simulators); behind `DHP_DISABLE_SIMULATOR_ACCESSIBILITY=1` as well as `DHP_DISABLE_SIMBRIDGE=1` and `BridgeCompatibility`. Uses the same `SimDevice.lookup:error:` + libxpc `*_4sim` transport as `AQSBHID.m` (`AQSBXPC.m`), never touches the `AXPTranslator` singleton or `AXPMacPlatformElement`, and never loads `SimulatorKit`. Canary: `DeviceHubProSimBridgeSmoke --ax` and `SimBridgeSmokeTests`.
+
+| Name | Kind | Source |
+|---|---|---|
+| `/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation` | `dlopen` path (dyld shared cache) | idb `FBSimulatorAX/Translation/AXRawTranslationReader.swift`, `AXTranslationTransport.swift` |
+| `AXPTranslatorRequest`, `AXPTranslatorResponse`, `AXPTranslationObject` | classes (`objc_lookUpClass`) | idb `PrivateHeaders/AccessibilityPlatformTranslation/AXPTranslatorRequest.h`, `AXPTranslatorResponse.h`, `AXPTranslationObject.h` |
+| `+[AXPTranslatorRequest requestWithTranslation:]`, `-requestType`, `-clientType`, `-parameters` | methods | idb `FBSimulatorAX/Translation/AXRawTranslationReader.swift:156-163`, `PrivateHeaders/AccessibilityPlatformTranslation/AXPTranslatorRequest.h` |
+| `-[AXPTranslatorResponse resultData]`, `+[AXPTranslatorResponse allowedDecodableClasses]` | methods | idb `FBSimulatorAX/Translation/AXRawTranslationReader.swift:115,147`, `PrivateHeaders/AccessibilityPlatformTranslation/AXPTranslatorResponse.h` |
+| `-[AXPTranslationObject pid]`, `-objectID` | methods | idb `FBSimulatorAX/Translation/AXRawTranslationReader.swift:69`, `PrivateHeaders/AccessibilityPlatformTranslation/AXPTranslationObject.h` |
+| `com.apple.CoreSimulator.accessibility` | simulator Mach/XPC service | idb `FBSimulatorAX/Translation/AXTranslationTransport.swift:691` |
+| Wire envelope `SimAccessibility_PayloadClassName` / `SimAccessibility_Payload` with `translatorRequest` and `translatorResponse` (`NSSecureCoding` archives) | wire format | idb `FBSimulatorAX/Translation/AXTranslationTransport.swift:767-804` |
+| `requestType` 4 (`frontmostApplication`, `parameters["displayId"]`) and 5 (`multipleAttribute`, `parameters["attributes"]`), `clientType` 0 (`noClient`) | values | idb `FBSimulatorBridgeProtocol/BridgeAXTranslatorAttribute.swift:352-378`, `BridgeAXClientType.swift:24` |
+| Attribute indices 8 (`children`), 21 (`frame`), 23 (`help`), 25 (`identifier`), 27 (`isEnabled`), 28 (`isFocused`), 30 (`isSelected`), 33 (`label`), 42 (`placeholderValue`), 45 (`role`), 46 (`roleDescription`), 51 (`subrole`), 53 (`value`), 66 (`isRemoteElement`), 77 (`traits`), 119 (`expanded`) | values | idb `FBSimulatorBridgeProtocol/BridgeAXTranslatorAttribute.swift:184-347` |
+| Role numbering 1–21 and subrole numbering 1–6 (including 5 = `SecureTextField`) | values | idb `FBSimulatorBridgeProtocol/BridgeAXTranslatorRole.swift:402-486` |
+
 ## Not used, on purpose
 
 - SimulatorKit (`SimDeviceLegacyHIDClient`, `IndigoHIDMessageFor*`,

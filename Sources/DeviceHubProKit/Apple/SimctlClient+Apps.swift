@@ -149,7 +149,7 @@ extension SimctlClient {
     }
 
     /// A bundle identifier: not empty, no spaces, not an option.
-    static func validateBundleIdentifier(_ identifier: String) throws {
+    public static func validateBundleIdentifier(_ identifier: String) throws {
         guard !identifier.isEmpty,
               !identifier.hasPrefix("-"),
               !identifier.contains(where: { $0.isWhitespace || $0.isNewline })

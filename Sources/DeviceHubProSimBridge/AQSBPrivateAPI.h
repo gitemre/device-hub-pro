@@ -100,4 +100,36 @@ typedef void *_Nullable (*AQSBEndpointCreateMachPort4SimFn)(mach_port_t port, ui
 /// Marks a connection simulator-to-host; without it the service sees the peer but no payload.
 typedef void (*AQSBConnectionEnableSim2Host4SimFn)(void *connection);
 
+// AccessibilityPlatformTranslation protocols (loaded via dlopen, looked up with
+// objc_lookUpClass; never linked). Selectors from MIT facebook/idb
+// (FBSimulatorAX/Translation/AXRawTranslationReader.swift and
+// PrivateHeaders/AccessibilityPlatformTranslation/).
+
+@protocol AQSBAXPTranslatorRequestClass <NSObject>
+- (nullable id)requestWithTranslation:(nullable id)translation;
+@end
+
+@protocol AQSBAXPTranslatorRequest <NSObject>
+@property (nonatomic) uint64_t requestType;
+@property (nonatomic) uint64_t attributeType;
+@property (nonatomic) uint64_t clientType;
+@property (nonatomic, retain, nullable) NSDictionary *parameters;
+@property (nonatomic, retain, nullable) id translation;
+@end
+
+@protocol AQSBAXPTranslatorResponseClass <NSObject>
+- (nullable NSSet<Class> *)allowedDecodableClasses;
+@end
+
+@protocol AQSBAXPTranslatorResponse <NSObject>
+@property (nonatomic, retain, nullable) id resultData;
+@property (nonatomic) uint64_t error;
+@end
+
+@protocol AQSBAXPTranslationObject <NSObject>
+@property (nonatomic) int32_t pid;
+@property (nonatomic) uint64_t objectID;
+@property (nonatomic, copy, nullable) NSString *bridgeDelegateToken;
+@end
+
 NS_ASSUME_NONNULL_END

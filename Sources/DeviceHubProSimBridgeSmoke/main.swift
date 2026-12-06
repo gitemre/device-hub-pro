@@ -61,6 +61,10 @@ struct Options {
     /// turn the device with the orientation GSEvent and report each panel's
     /// interface orientation and whether it is lit, instead of the checks.
     var orientation: SimulatorOrientation?
+    /// `--ax`: read the frontmost accessibility tree over
+    /// `com.apple.CoreSimulator.accessibility` and report node count, sample
+    /// labels, and whether SimulatorKit stayed unmapped.
+    var accessibilityProbe = false
 }
 
 func parseOptions() -> Options {
@@ -95,6 +99,8 @@ func parseOptions() -> Options {
         case "--tap":
             let parts = value(argument).split(separator: ",").compactMap { Double($0) }
             options.tap = parts.count == 2 ? (parts[0], parts[1]) : nil
+        case "--ax":
+            options.accessibilityProbe = true
         default:
             FileHandle.standardError.write(Data("unknown argument \(argument)\nusage: DeviceHubProSimBridgeSmoke --udid <UDID> [--set <path>] [--seconds 10] [--out <dir>]\n".utf8))
             exit(2)
@@ -439,6 +445,42 @@ func smoke(_ options: Options, report: Report) throws {
         Thread.sleep(forTimeInterval: 2.5)
         panelReport(bridge: bridge, address: address, simctlRun: simctlRun, prefix: "orient")
         report.check("orientationSent", true, "sent; see the panel facts")
+        return
+    }
+    if options.accessibilityProbe {
+        let ax = try bridge.makeAccessibility(for: address)
+        let snapshot = try ax.readFrontmostTree(
+            displayID: 0,
+            maxDepth: 25,
+            maxNodes: 400,
+            elementTimeout: 5.0,
+            queryTimeout: 12.0,
+            cancelHandle: nil
+        )
+        let diagnostics = LiveSimulatorBridge.diagnostics
+        report.numbers["axVisited"] = Double(snapshot.visitedCount)
+        report.numbers["axElapsedMs"] = snapshot.elapsedMilliseconds
+        report.facts["axRoots"] = "\(snapshot.roots.count)"
+        report.facts["simulatorKitLoaded"] = diagnostics.simulatorKitLoaded ? "yes" : "no"
+        log(String(format: "ax read: roots=%d visited=%d truncated=%@ elapsed=%.1f ms",
+                   snapshot.roots.count, snapshot.visitedCount, snapshot.truncated ? "yes" : "no", snapshot.elapsedMilliseconds))
+        func dumpSample(_ node: SimulatorAccessibilityNode, depth: Int, remaining: inout Int) {
+            guard remaining > 0 else { return }
+            remaining -= 1
+            let indent = String(repeating: "  ", count: min(depth, 8))
+            let frameText = node.frame.map { String(format: "(%.0f,%.0f %.0fx%.0f)", $0.origin.x, $0.origin.y, $0.size.width, $0.size.height) } ?? "no-frame"
+            log("\(indent)- role=\(node.roleCode) subrole=\(node.subroleCode) label=\(node.label ?? "-") id=\(node.identifier ?? "-") val=\(node.value ?? "-") \(frameText)")
+            for child in node.children where remaining > 0 {
+                dumpSample(child, depth: depth + 1, remaining: &remaining)
+            }
+        }
+        var sampleBudget = 25
+        for root in snapshot.roots {
+            dumpSample(root, depth: 0, remaining: &sampleBudget)
+        }
+        report.check("axVisitedNonEmpty", snapshot.visitedCount > 0, "visited \(snapshot.visitedCount) node(s)")
+        report.check("axNoExceptions", diagnostics.exceptions == 0, "\(diagnostics.exceptions) NSException(s)")
+        report.check("axSimulatorKitNotLoaded", !diagnostics.simulatorKitLoaded, "SimulatorKit mapped: \(diagnostics.simulatorKitLoaded ? "yes" : "no")")
         return
     }
 

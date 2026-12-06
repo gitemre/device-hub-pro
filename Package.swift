@@ -9,6 +9,8 @@ let package = Package(
     products: [
         .executable(name: "DeviceHubPro", targets: ["DeviceHubProApp"]),
         .library(name: "DeviceHubProKit", targets: ["DeviceHubProKit"]),
+        // CLI and stdio MCP bridge (packaged inside Contents/MacOS/dhp).
+        .executable(name: "dhp", targets: ["DeviceHubProCLI"]),
         // Maintainer tool: reads problem reports (never packaged).
         .executable(name: "dhp-report", targets: ["DeviceHubProReport"]),
     ],
@@ -64,10 +66,26 @@ let package = Package(
                 .plugin(name: "GRPCProtobufGenerator", package: "grpc-swift-protobuf")
             ]
         ),
+        // Pure Swift MCP protocol, local Unix socket IPC and tool catalog:
+        // zero external dependencies and no `DeviceHubProKit` dependency so
+        // `dhp` stays small and fast without duplicating gRPC/BoringSSL, and
+        // no `resources:` so `dhp` never looks for a SwiftPM `.bundle`.
+        .target(
+            name: "DeviceHubProMCP",
+            path: "Sources/DeviceHubProMCP"
+        ),
+        // `dhp`: CLI and stdio MCP bridge shipped inside `Contents/MacOS/dhp`.
+        // No `resources:` for the same reason as `DeviceHubProMCP`.
+        .executableTarget(
+            name: "DeviceHubProCLI",
+            dependencies: ["DeviceHubProMCP"],
+            path: "Sources/DeviceHubProCLI"
+        ),
         .executableTarget(
             name: "DeviceHubProApp",
             dependencies: [
                 "DeviceHubProKit",
+                "DeviceHubProMCP",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/DeviceHubProApp",
@@ -105,8 +123,13 @@ let package = Package(
             exclude: ["Fixtures"]
         ),
         .testTarget(
+            name: "DeviceHubProMCPTests",
+            dependencies: ["DeviceHubProMCP"],
+            path: "Tests/DeviceHubProMCPTests"
+        ),
+        .testTarget(
             name: "DeviceHubProAppTests",
-            dependencies: ["DeviceHubProApp", "DeviceHubProKit"],
+            dependencies: ["DeviceHubProApp", "DeviceHubProKit", "DeviceHubProMCP"],
             path: "Tests/DeviceHubProAppTests"
         ),
         // The iOS verifier's UIKit-free registry and readings, checked on the

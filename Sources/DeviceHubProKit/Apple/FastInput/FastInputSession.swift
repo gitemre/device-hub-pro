@@ -60,6 +60,10 @@ public actor FastInputSession: FastInputControlling {
     private var endedWith: FastInputError?
     private var busy = false
     private var gate: [CheckedContinuation<Void, Never>] = []
+    /// Gesture-level exclusivity so multi-step agent gestures (`performSwipe`,
+    /// `pressHID`) never interleave with interactive canvas clicks/drags.
+    private var gestureBusy = false
+    private var gestureWaiters: [CheckedContinuation<Void, Never>] = []
     private var lastMoveAt: TimeInterval = -1
     /// HID buttons (page, usage) that went down and have not come up.
     private var heldHID: Set<[Int]> = []
@@ -198,6 +202,32 @@ public actor FastInputSession: FastInputControlling {
 
     // MARK: Commands
 
+    private func acquireGesture() async {
+        if !gestureBusy {
+            gestureBusy = true
+            return
+        }
+        await withCheckedContinuation { gestureWaiters.append($0) }
+    }
+
+    private func releaseGesture() {
+        if gestureWaiters.isEmpty {
+            gestureBusy = false
+        } else {
+            gestureWaiters.removeFirst().resume()
+        }
+    }
+
+    private func withExclusiveGesture<T: Sendable>(
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        try checkReady()
+        await acquireGesture()
+        defer { releaseGesture() }
+        try checkReady()
+        return try await operation()
+    }
+
     private func acquire() async {
         if !busy {
             busy = true
@@ -219,6 +249,12 @@ public actor FastInputSession: FastInputControlling {
     private static let log = Logger(subsystem: "com.devicehubpro", category: "FastInput")
 
     private func send(_ command: FastInputCommand) async throws {
+        try await withExclusiveGesture {
+            try await self.sendCommand(command)
+        }
+    }
+
+    private func sendCommand(_ command: FastInputCommand) async throws {
         let verb = command.line.split(separator: " ").first.map(String.init) ?? "?"
         do {
             try await sendUnlogged(command)
@@ -283,6 +319,89 @@ public actor FastInputSession: FastInputControlling {
         try await send(.tap(x: point.x, y: point.y, holdMs: holdMs))
     }
 
+    /// Gesture-atomic swipe (holds gesture gate from down through up) with
+    /// guaranteed non-cancellable release so no phantom finger can remain stuck.
+    public func performSwipe(from: CGPoint, to: CGPoint, durationMs: Int, useEdge: Bool) async throws {
+        try await withExclusiveGesture {
+            let clampedDuration = max(50, min(5000, durationMs))
+            let steps = max(4, min(60, clampedDuration / 16))
+            let stepDelay = Duration.milliseconds(max(8, clampedDuration / steps))
+            var activeEdge = useEdge
+            var lastPoint = from
+
+            if activeEdge {
+                do {
+                    try await self.sendCommand(.edge(.down, x: from.x, y: from.y))
+                } catch FastInputError.commandFailed(7, _) {
+                    activeEdge = false
+                    try await self.sendCommand(.down(x: from.x, y: from.y))
+                }
+            } else {
+                try await self.sendCommand(.down(x: from.x, y: from.y))
+            }
+
+            do {
+                for step in 1...steps {
+                    try await self.sleep(stepDelay)
+                    let t = Double(step) / Double(steps)
+                    let next = CGPoint(
+                        x: from.x + (to.x - from.x) * t,
+                        y: from.y + (to.y - from.y) * t
+                    )
+                    lastPoint = next
+                    if activeEdge {
+                        try await self.sendCommand(.edge(.move, x: next.x, y: next.y))
+                    } else {
+                        try await self.sendCommand(.move(x: next.x, y: next.y))
+                    }
+                }
+                if activeEdge {
+                    try await self.sendCommand(.edge(.up, x: to.x, y: to.y))
+                } else {
+                    try await self.sendCommand(.up(x: to.x, y: to.y))
+                }
+            } catch {
+                let releasePoint = lastPoint
+                let releaseEdge = activeEdge
+                await Task {
+                    if releaseEdge {
+                        try? await self.sendCommand(.edge(.up, x: releasePoint.x, y: releasePoint.y))
+                    } else {
+                        try? await self.sendCommand(.up(x: releasePoint.x, y: releasePoint.y))
+                    }
+                }.value
+                throw error
+            }
+        }
+    }
+
+    /// Gesture-atomic HID button press (`down` -> `holdMs` -> guaranteed `up`),
+    /// preventing stuck buttons (such as Side/Power) on task cancellation.
+    public func pressHID(page: Int, usage: Int, holdMs: Int) async throws {
+        try await withExclusiveGesture {
+            let clamped = max(10, min(5000, holdMs))
+            let key = [page, usage]
+            self.heldHID.insert(key)
+            do {
+                try await self.sendCommand(.hid(page: page, usage: usage, down: true))
+            } catch {
+                self.heldHID.remove(key)
+                throw error
+            }
+            do {
+                try await self.sleep(.milliseconds(clamped))
+                self.heldHID.remove(key)
+                try await self.sendCommand(.hid(page: page, usage: usage, down: false))
+            } catch {
+                self.heldHID.remove(key)
+                await Task {
+                    try? await self.sendCommand(.hid(page: page, usage: usage, down: false))
+                }.value
+                throw error
+            }
+        }
+    }
+
     public func edge(_ phase: FastInputEdgePhase, _ point: CGPoint) async throws {
         if phase == .move {
             let wait = lastMoveAt + configuration.minMoveInterval - now()
@@ -300,7 +419,12 @@ public actor FastInputSession: FastInputControlling {
     public func hid(page: Int, usage: Int, down: Bool) async throws {
         let key = [page, usage]
         if down { heldHID.insert(key) } else { heldHID.remove(key) }
-        try await send(.hid(page: page, usage: usage, down: down))
+        do {
+            try await send(.hid(page: page, usage: usage, down: down))
+        } catch {
+            if down { heldHID.remove(key) }
+            throw error
+        }
     }
 
     public func appSwitcher() async throws {
@@ -343,7 +467,7 @@ public actor FastInputSession: FastInputControlling {
         // A button still down would stay held on the phone.
         if wasReady {
             for key in heldHID.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
-                try? await send(.hid(page: key[0], usage: key[1], down: false))
+                try? await sendCommand(.hid(page: key[0], usage: key[1], down: false))
             }
         }
         heldHID.removeAll()
@@ -369,6 +493,8 @@ public actor FastInputSession: FastInputControlling {
         await lease.stop()
         for waiting in gate { waiting.resume() }
         gate.removeAll()
+        for waiting in gestureWaiters { waiting.resume() }
+        gestureWaiters.removeAll()
     }
 
     /// Ends the helper and the lease at once, from any thread (the app's quit).

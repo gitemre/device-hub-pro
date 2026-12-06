@@ -48,6 +48,7 @@ set -euo pipefail
 
 APP_NAME="Device Hub Pro"   # the bundle: dist/Device Hub Pro.app
 EXEC_NAME="DeviceHubPro"    # the SwiftPM product: executable, dSYM, disk image, resource bundles
+CLI_EXEC_NAME="dhp"         # bundled CLI and stdio MCP bridge (Contents/MacOS/dhp)
 # Every package in Package.resolved must be in exactly one of these lists, so
 # a new dependency cannot ship without THIRD_PARTY_NOTICES.md covering it.
 # SHIPPED: code linked into the executable (see THIRD_PARTY_NOTICES.md);
@@ -241,6 +242,7 @@ app="$dist/$APP_NAME.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 executable="$contents/MacOS/$EXEC_NAME"
+cli_executable="$contents/MacOS/$CLI_EXEC_NAME"
 checkouts="$repo_root/.build/checkouts"
 
 version="$(tr -d '[:space:]' < VERSION)"
@@ -392,6 +394,7 @@ build_release() {
     fi
     bin_dir="$(swift build "${build_args[@]}" --show-bin-path)"
     [[ -x "$bin_dir/$EXEC_NAME" ]] || die "no $EXEC_NAME executable in $bin_dir"
+    [[ -x "$bin_dir/$CLI_EXEC_NAME" ]] || die "no $CLI_EXEC_NAME executable in $bin_dir"
 }
 
 copy_licenses() {
@@ -463,6 +466,13 @@ assemble_app() {
         ditto "$bin_dir/$EXEC_NAME.dSYM" "$dist/$EXEC_NAME-$version.dSYM"
     fi
 
+    cp "$bin_dir/$CLI_EXEC_NAME" "$cli_executable"
+    quietly strip -S -x "$cli_executable"
+    rm -rf "$dist/$CLI_EXEC_NAME-$version.dSYM"
+    if [[ -d "$bin_dir/$CLI_EXEC_NAME.dSYM" ]]; then
+        ditto "$bin_dir/$CLI_EXEC_NAME.dSYM" "$dist/$CLI_EXEC_NAME-$version.dSYM"
+    fi
+
     # SwiftPM resource bundles: ours (scrcpy server, language helper, shader) and the privacy
     # manifests of dependencies. ResourceBundleLookup reads ours from here.
     local bundles bundle required bundle_name file_name
@@ -525,7 +535,7 @@ same_version() {
 # Tests/DeviceHubProKitTests/DeploymentTargetTests.swift checks the same three
 # in `swift test`; this checks the executable that ships.
 check_minimum_system_version() {
-    local declared manifest index name platforms="" arch linked
+    local declared manifest index name platforms="" binary arch linked
     declared="$(plutil -extract LSMinimumSystemVersion raw -o - "$contents/Info.plist")"
     manifest="$(swift package dump-package)" || die "swift package dump-package failed"
     index=0
@@ -539,10 +549,12 @@ check_minimum_system_version() {
     [[ -n "$platforms" ]] || die "Package.swift names no macOS version in platforms"
     same_version "$platforms" "$declared" \
         || die "packaging/Info.plist declares LSMinimumSystemVersion $declared, but Package.swift's platforms says macOS $platforms. Make them match."
-    for arch in $(lipo -archs "$executable"); do
-        linked="$(otool -arch "$arch" -l "$executable" | awk '$1 == "cmd" { build = ($2 == "LC_BUILD_VERSION") } build && $1 == "minos" { print $2; exit }')"
-        same_version "$linked" "$declared" \
-            || die "packaging/Info.plist declares LSMinimumSystemVersion $declared, but the $arch executable is linked for macOS ${linked:-?} (the first number of -platform_version in Package.swift). Make them match."
+    for binary in "$executable" "$cli_executable"; do
+        for arch in $(lipo -archs "$binary"); do
+            linked="$(otool -arch "$arch" -l "$binary" | awk '$1 == "cmd" { build = ($2 == "LC_BUILD_VERSION") } build && $1 == "minos" { print $2; exit }')"
+            same_version "$linked" "$declared" \
+                || die "packaging/Info.plist declares LSMinimumSystemVersion $declared, but $(basename "$binary") ($arch) is linked for macOS ${linked:-?}. Make them match."
+        done
     done
 }
 
@@ -556,13 +568,14 @@ check_minimum_system_version() {
 # @-relative ones, and make sure Contents/Frameworks is one of them when it
 # holds a library (embed_sparkle usually added it already).
 embed_swift_runtime() {
-    local references reference name library stdlib_tool toolchain_lib existing_rpaths rpath
-    references="$(otool -L "$executable" | awk '/@rpath\/libswift/ { print $1 }' | sort -u)"
+    local references binary binary_refs reference name library stdlib_tool toolchain_lib existing_rpaths rpath
+    references="$({ otool -L "$executable"; otool -L "$cli_executable"; } | awk '/@rpath\/libswift/ { print $1 }' | sort -u)"
     if [[ -n "$references" ]]; then
         note "Embedding Swift back-deployment libraries for macOS 15: $(paste -sd ' ' - <<< "$references")"
         mkdir -p "$contents/Frameworks"
         if stdlib_tool="$(xcrun --find swift-stdlib-tool 2>/dev/null)"; then
             "$stdlib_tool" --copy --platform macosx --scan-executable "$executable" --destination "$contents/Frameworks"
+            "$stdlib_tool" --copy --platform macosx --scan-executable "$cli_executable" --destination "$contents/Frameworks"
         else
             toolchain_lib="$(dirname "$(xcrun --find swift)")/../lib"
             while read -r reference; do
@@ -577,16 +590,19 @@ embed_swift_runtime() {
         done <<< "$references"
     fi
 
-    existing_rpaths="$(otool -l "$executable" | awk '$1 == "cmd" && $2 == "LC_RPATH" { getline; getline; print $2 }' | sort -u)"
-    while read -r rpath; do
-        case "$rpath" in
-            "" | /usr/lib/swift | @*) ;;
-            /*) quietly install_name_tool -delete_rpath "$rpath" "$executable" ;;
-        esac
-    done <<< "$existing_rpaths"
-    if [[ -n "$references" ]] && ! grep -qx '@executable_path/../Frameworks' <<< "$existing_rpaths"; then
-        quietly install_name_tool -add_rpath @executable_path/../Frameworks "$executable"
-    fi
+    for binary in "$executable" "$cli_executable"; do
+        existing_rpaths="$(otool -l "$binary" | awk '$1 == "cmd" && $2 == "LC_RPATH" { getline; getline; print $2 }' | sort -u)"
+        while read -r rpath; do
+            case "$rpath" in
+                "" | /usr/lib/swift | @*) ;;
+                /*) quietly install_name_tool -delete_rpath "$rpath" "$binary" ;;
+            esac
+        done <<< "$existing_rpaths"
+        binary_refs="$(otool -L "$binary" | awk '/@rpath\/libswift/ { print $1 }' | sort -u)"
+        if [[ -n "$binary_refs" ]] && ! grep -qx '@executable_path/../Frameworks' <<< "$existing_rpaths"; then
+            quietly install_name_tool -add_rpath @executable_path/../Frameworks "$binary"
+        fi
+    done
 }
 
 # Sets the codesign flags (macOS ships bash 3.2: no mapfile): sign_flags for
@@ -641,6 +657,11 @@ sign_app() {
         fi
     done
     shopt -u nullglob
+    # Bundled CLI / MCP bridge (hardened runtime when signed with a real
+    # identity; needs no camera or audio entitlements).
+    if [[ -x "$cli_executable" ]]; then
+        codesign "${code_sign_flags[@]}" "$cli_executable"
+    fi
     app_flags=("${code_sign_flags[@]}")
     if [[ -n "$entitlements" ]]; then
         app_flags+=(--entitlements "$entitlements")

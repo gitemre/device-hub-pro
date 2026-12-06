@@ -63,6 +63,11 @@ public struct LiveSimulatorBridge: SimulatorBridging {
         return LiveSimulatorGSEvents(address: address, developerDir: developerDir)
     }
 
+    public func makeAccessibility(for address: SimulatorAddress) throws -> any SimulatorAccessibilityBridging {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return LiveSimulatorAccessibility(address: address, developerDir: developerDir)
+    }
+
     /// `-[SimDevice setHardwareKeyboardEnabled:keyboardType:error:]` with
     /// keyboard type 0 (what Simulator's own switch was seen to change, see
     /// PROVENANCE.md).
@@ -269,6 +274,100 @@ final class LiveSimulatorGSEvents: SimulatorGSEventBridging {
         } catch {
             throw SimulatorBridgeError(bridging: error)
         }
+    }
+}
+
+final class LiveSimulatorAccessibilityCancelHandle: SimulatorAccessibilityCancelHandle {
+    let token: SimBridgeAccessibilityCancelToken
+
+    init() {
+        self.token = SimBridgeAccessibilityCancelToken()
+    }
+
+    func cancel() {
+        token.cancel()
+    }
+
+    var isCancelled: Bool {
+        token.isCancelled
+    }
+}
+
+final class LiveSimulatorAccessibility: SimulatorAccessibilityBridging {
+    private let accessibility: SimBridgeAccessibility
+
+    init(address: SimulatorAddress, developerDir: String) {
+        self.accessibility = SimBridgeAccessibility(
+            udid: address.udid,
+            deviceSetPath: address.deviceSetPath,
+            developerDir: developerDir
+        )
+    }
+
+    func makeCancelHandle() -> any SimulatorAccessibilityCancelHandle {
+        LiveSimulatorAccessibilityCancelHandle()
+    }
+
+    func readFrontmostTree(
+        displayID: UInt32,
+        maxDepth: Int,
+        maxNodes: Int,
+        elementTimeout: TimeInterval,
+        queryTimeout: TimeInterval,
+        cancelHandle: (any SimulatorAccessibilityCancelHandle)?
+    ) throws -> SimulatorAccessibilitySnapshot {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let token = (cancelHandle as? LiveSimulatorAccessibilityCancelHandle)?.token
+        do {
+            let raw = try accessibility.readFrontmostTree(
+                displayID: displayID,
+                maxDepth: UInt(max(0, maxDepth)),
+                maxNodes: UInt(max(1, maxNodes)),
+                elementTimeout: elementTimeout,
+                queryTimeout: queryTimeout,
+                cancelToken: token
+            )
+            return SimulatorAccessibilitySnapshot(raw)
+        } catch {
+            throw SimulatorBridgeError(bridging: error)
+        }
+    }
+}
+
+extension SimulatorAccessibilityNode {
+    init(_ node: SimBridgeAccessibilityNode) {
+        self.init(
+            pid: node.pid,
+            objectID: node.objectID,
+            frame: node.hasFrame ? node.frame : nil,
+            roleCode: node.roleCode,
+            subroleCode: node.subroleCode,
+            isRemoteElement: node.isRemoteElement,
+            label: node.label,
+            value: node.value,
+            identifier: node.identifier,
+            placeholder: node.placeholder,
+            help: node.helpText,
+            roleDescription: node.roleDescription,
+            traits: node.traits,
+            enabled: node.enabled,
+            focused: node.focused,
+            selected: node.selected,
+            expanded: node.expanded,
+            secure: node.secure,
+            children: node.children.map(SimulatorAccessibilityNode.init)
+        )
+    }
+}
+
+extension SimulatorAccessibilitySnapshot {
+    init(_ snapshot: SimBridgeAccessibilitySnapshot) {
+        self.init(
+            roots: snapshot.roots.map(SimulatorAccessibilityNode.init),
+            visitedCount: Int(snapshot.visitedCount),
+            truncated: snapshot.truncated,
+            elapsedMilliseconds: snapshot.elapsedMilliseconds
+        )
     }
 }
 

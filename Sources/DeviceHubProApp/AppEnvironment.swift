@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import DeviceHubProKit
+import DeviceHubProMCP
 
 /// What `AppModel` is built from: the Android tools, the Apple simulator
 /// tools, the defaults store, the launch options and the AppKit seams.
@@ -73,6 +74,10 @@ struct AppEnvironment {
     /// is not free). Inert in every environment but `live()`, so a test never
     /// reads the real home, processes or adb.
     var problemReportInputs: @Sendable () -> ProblemReportInputs = { ProblemReportInputs.inert }
+    /// Local Unix socket path for AI Agents (MCP & CLI); nil in every
+    /// environment but `live()` (or a test that passes its own temporary path),
+    /// so tests never touch the user's real socket.
+    var agentSocketURL: URL? = nil
 
     /// An environment on exactly these tools. Without `emulatorManagerForPath`
     /// a custom binary path that names no executable falls back to
@@ -194,6 +199,7 @@ struct AppEnvironment {
             inputs.diagnosticReportsDirectory = diagnosticReportsDirectory
             return inputs
         }
+        environment.agentSocketURL = AgentSocketPaths.defaultSocketURL()
         return environment
     }
 

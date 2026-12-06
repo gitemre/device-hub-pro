@@ -186,14 +186,32 @@ final class EmulatorBootController {
         }
 
         // Fail fast when the emulator exits immediately (bad AVD, lock, crash…).
-        try? await Task.sleep(for: bootTiming.startupGrace)
+        do {
+            try await Task.sleep(for: bootTiming.startupGrace)
+        } catch {
+            EmulatorManager.releasePortReservation(requestedPort)
+            return .stoppedByUser
+        }
+        if Task.isCancelled {
+            EmulatorManager.releasePortReservation(requestedPort)
+            return .stoppedByUser
+        }
         if !process.isRunning { return exited("during startup") }
 
         progress("Waiting for the emulator to come online…")
         let onlineDeadline = ContinuousClock.now + bootTiming.onlineTimeout
         var bootedSerial: String?
         while bootedSerial == nil {
-            try? await Task.sleep(for: bootTiming.poll)
+            do {
+                try await Task.sleep(for: bootTiming.poll)
+            } catch {
+                EmulatorManager.releasePortReservation(requestedPort)
+                return .stoppedByUser
+            }
+            if Task.isCancelled {
+                EmulatorManager.releasePortReservation(requestedPort)
+                return .stoppedByUser
+            }
             // Best effort: a failed read (adb restarting mid-boot) is just
             // polled again; the device list itself belongs to the watcher.
             if let current = try? await adbClient.listDevices() {
@@ -227,11 +245,16 @@ final class EmulatorBootController {
         let bootDeadline = ContinuousClock.now + bootTiming.bootTimeout
         var bootCompleted = false
         while ContinuousClock.now < bootDeadline {
+            if Task.isCancelled { return .stoppedByUser }
             if (try? await adbClient.isBootCompleted(serial: serial)) == true {
                 bootCompleted = true
                 break
             }
-            try? await Task.sleep(for: bootTiming.poll)
+            do {
+                try await Task.sleep(for: bootTiming.poll)
+            } catch {
+                return .stoppedByUser
+            }
             if !process.isRunning { return exited("while booting") }
         }
         if bootCompleted {
@@ -262,11 +285,16 @@ final class EmulatorBootController {
     /// adb's "device" state by a moment); nil after a few tries.
     private func publishedGrpcInfo(serial: String, adbClient: AdbClient) async -> EmulatorGRPCInfo? {
         for attempt in 0..<10 {
+            if Task.isCancelled { return nil }
             if let info = await EmulatorDiscovery.grpcInfo(serial: serial, adbClient: adbClient) {
                 return info
             }
             if attempt < 9 {
-                try? await Task.sleep(for: bootTiming.poll / 2)
+                do {
+                    try await Task.sleep(for: bootTiming.poll / 2)
+                } catch {
+                    return nil
+                }
             }
         }
         return nil

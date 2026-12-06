@@ -52,6 +52,9 @@ public enum PhysicalControlError: Error, Equatable, Sendable, CustomStringConver
     case transportFailed(String)
     /// The runner answered with something the client cannot read.
     case badResponse(String)
+    /// One request timed out while the runner process remained alive (soft: does
+    /// not tear down the session).
+    case requestTimedOut
     /// The session was stopped.
     case stopped
     /// The runner ended and was started again; the action that met it was
@@ -98,6 +101,8 @@ public enum PhysicalControlError: Error, Equatable, Sendable, CustomStringConver
             return "The connection to the input runner failed: \(text)"
         case .badResponse(let text):
             return "The input runner sent an answer Device Hub Pro cannot read: \(text)"
+        case .requestTimedOut:
+            return "The iPhone input runner did not finish that request in time."
         case .stopped:
             return "The iPhone control was stopped."
         case .runnerRestarted:
@@ -111,7 +116,7 @@ public enum PhysicalControlError: Error, Equatable, Sendable, CustomStringConver
     /// refused or could not run, but the runner is fine.
     public var isSoft: Bool {
         switch self {
-        case .busy, .noForegroundApp, .keyboardNotShowing, .runnerRestarted, .unsupported: true
+        case .busy, .noForegroundApp, .keyboardNotShowing, .runnerRestarted, .unsupported, .requestTimedOut: true
         default: false
         }
     }

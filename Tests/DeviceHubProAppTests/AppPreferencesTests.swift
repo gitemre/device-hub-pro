@@ -56,7 +56,27 @@ final class AppPreferencesTests: XCTestCase {
             "softKeyboardHintShown",
             "iosPlatformCardDismissed",
             "iphoneCardDismissed",
+            "mcpServerEnabled",
+            "mcpAllowControlActions",
+            "mcpAllowPhysicalDevices",
         ])
+    }
+
+    func testMcpPreferencesAreOffByDefaultAndPersist() {
+        let defaults = UserDefaults.scratch()
+        let preferences = AppPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.mcpServerEnabled)
+        XCTAssertFalse(preferences.mcpAllowControlActions)
+        XCTAssertFalse(preferences.mcpAllowPhysicalDevices)
+
+        preferences.setMcpServerEnabled(true)
+        preferences.setMcpAllowControlActions(true)
+        preferences.setMcpAllowPhysicalDevices(true)
+
+        let reread = AppPreferences(defaults: defaults)
+        XCTAssertTrue(reread.mcpServerEnabled)
+        XCTAssertTrue(reread.mcpAllowControlActions)
+        XCTAssertTrue(reread.mcpAllowPhysicalDevices)
     }
 
     func testClosingTheXcodeCardIsRemembered() {

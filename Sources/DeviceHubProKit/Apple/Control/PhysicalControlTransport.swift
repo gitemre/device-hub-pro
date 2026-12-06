@@ -32,10 +32,19 @@ public struct PhysicalControlRequest: Equatable, Sendable {
     /// Springboard's big tree).
     /// `refs` are candidate bundle identifiers in priority order: the runner
     /// picks the first that is in the foreground (`ref`, when given, wins).
-    public static func tap(x: Double, y: Double, ref: String?, refs: [String] = []) -> PhysicalControlRequest {
+    public static func tap(
+        x: Double,
+        y: Double,
+        ref: String?,
+        refs: [String] = [],
+        hold: Double = 0,
+        count: Int = 1
+    ) -> PhysicalControlRequest {
         var json: [String: Any] = ["x": x, "y": y]
         if let ref { json["ref"] = ref }
         if !refs.isEmpty { json["refs"] = refs }
+        if hold > 0 { json["hold"] = hold }
+        if count > 1 { json["count"] = count }
         return PhysicalControlRequest(.post, "/tap", json: json)
     }
 
@@ -51,6 +60,33 @@ public struct PhysicalControlRequest: Equatable, Sendable {
 
     public static func type(text: String, bundleID: String) -> PhysicalControlRequest {
         PhysicalControlRequest(.post, "/type", json: ["text": text, "bundleId": bundleID])
+    }
+
+    /// Types into the first foreground app among `refs` (falling back to SpringBoard
+    /// when SpringBoard owns the keyboard, e.g. Spotlight or system alerts).
+    public static func type(text: String, refs: [String]) -> PhysicalControlRequest {
+        var json: [String: Any] = ["text": text]
+        if !refs.isEmpty { json["refs"] = refs }
+        return PhysicalControlRequest(.post, "/type", json: json)
+    }
+
+    /// Snapshots the foreground app's accessibility hierarchy through public
+    /// `XCUIElement.snapshot()`, with in-runner password/OTP redaction.
+    public static func tree(
+        ref: String? = nil,
+        refs: [String] = [],
+        maxDepth: Int = 50,
+        maxNodes: Int = 1500,
+        includeAlerts: Bool = true
+    ) -> PhysicalControlRequest {
+        var json: [String: Any] = [
+            "maxDepth": max(1, min(50, maxDepth)),
+            "maxNodes": max(1, min(1500, maxNodes)),
+            "includeAlerts": includeAlerts,
+        ]
+        if let ref { json["ref"] = ref }
+        if !refs.isEmpty { json["refs"] = refs }
+        return PhysicalControlRequest(.post, "/tree", json: json)
     }
 
     public static func button(_ button: PhysicalControlButton) -> PhysicalControlRequest {
@@ -171,8 +207,12 @@ public final class PhysicalControlURLSessionTransport: PhysicalControlTransport,
             throw error
         } catch {
             // The URL names the tunnel address: only the error's class and
-            // code are kept.
+            // code are kept. Distinguish a per-request timeout so a slow `/tree`
+            // snapshot does not tear down a live runner session.
             let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+                throw PhysicalControlError.requestTimedOut
+            }
             throw PhysicalControlError.transportFailed("\(nsError.domain) \(nsError.code)")
         }
     }

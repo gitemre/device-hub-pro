@@ -102,7 +102,24 @@ final class PhysicalControlController {
     /// `PhysicalControlError.noTeam` when there is none.
     /// Nil (tests): the stored team only.
     @ObservationIgnored var teamResolver: (@MainActor () async throws -> String)?
-    private func resolveTeam() async throws -> String {
+    /// Non-interactive signing team resolver for AI agent calls: uses a stored
+    /// team or a single Keychain team automatically, and fails fast without
+    /// opening a modal team-picker sheet when multiple teams exist.
+    @ObservationIgnored var nonInteractiveTeamResolver: (@MainActor () async throws -> String)?
+    /// True when the workspace currently shows a modal team-picker sheet.
+    @ObservationIgnored var hasPendingTeamPicker: @MainActor () -> Bool = { false }
+    /// Whether the signed XCTest runner sources are available to build/launch
+    /// on this installation (tests override to stay hermetic under `xctest`).
+    @ObservationIgnored var runnerAvailable: @MainActor () -> Bool = {
+        PhysicalControlRunnerBuilder.locateSources() != nil
+    }
+
+    private func resolveTeam(interactive: Bool = true) async throws -> String {
+        if !interactive {
+            if let nonInteractiveTeamResolver { return try await nonInteractiveTeamResolver() }
+            if let team = inputs().team { return team }
+            throw PhysicalControlError.noTeam
+        }
         if let teamResolver { return try await teamResolver() }
         if let team = inputs().team { return team }
         throw PhysicalControlError.noTeam
@@ -166,6 +183,14 @@ final class PhysicalControlController {
     var isOn: Bool { phase != .off }
     /// The runner answers and the stage's input reaches the phone.
     var isReady: Bool { phase == .on }
+    /// The public XCTest runner is already running and ready for requests.
+    var isRunnerReady: Bool { runnerReady && control != nil }
+    /// Fast input is active and ready for requests.
+    var isFastInputReady: Bool { fastInput != nil && isReady }
+    /// True while a user pointer touch/drag is currently in progress on the canvas.
+    var hasActiveUserTouch: Bool { attached?.router.hasActiveTouch ?? false }
+    /// Counter for synthetic touch feedback indicators on agent taps.
+    @ObservationIgnored private var agentTouchFeedbackID: UInt64 = 1_000_000_000
 
     /// Why Control cannot be turned on now; nil when it can.
     var unavailableReason: String? {
@@ -344,19 +369,36 @@ final class PhysicalControlController {
 
     /// The runner, started now if it is not running (fast input on: it starts
     /// only for an action that needs it). Throws what its start throws.
-    private func ensureRunner() async throws -> any PhysicalControlling {
+    private func ensureRunner(interactive: Bool = true) async throws -> any PhysicalControlling {
         if runnerReady, let control { return control }
-        if let runnerTask { return try await runnerTask.value }
+        if let runnerTask {
+            if !interactive && hasPendingTeamPicker() {
+                throw PhysicalControlError.unsupported(
+                    "A signing team picker sheet is open in Device Hub Pro. Choose a team there first."
+                )
+            }
+            return try await runnerTask.value
+        }
         guard isOn, let entry = inputs().entry, entry.udid == controlledUDID else {
             throw PhysicalControlError.notReady
         }
+        return try await startRunnerTask(entry: entry, interactive: interactive, runnerFirst: false)
+    }
+
+    private func startRunnerTask(
+        entry: ApplePhysicalEntry,
+        interactive: Bool,
+        runnerFirst: Bool
+    ) async throws -> any PhysicalControlling {
         let mine = generation
         lastRevision = 0
-        runnerProgress = "Preparing the input runner…"
+        if !runnerFirst {
+            runnerProgress = "Preparing the input runner…"
+        }
         let task = Task { @MainActor [weak self] () throws -> any PhysicalControlling in
             guard let self else { throw PhysicalControlError.stopped }
-            let team = try await self.resolveTeam()
-            let session = try await self.makeControl(entry, team) { snapshot in
+            let team = try await self.resolveTeam(interactive: interactive)
+            let session = try await self.makeControl(entry, team) { [weak self] snapshot in
                 Task { @MainActor [weak self] in self?.apply(snapshot, generation: mine) }
             }
             guard mine == self.generation, self.isOn else {
@@ -365,9 +407,15 @@ final class PhysicalControlController {
             }
             self.control = session
             try await session.start()
-            guard mine == self.generation, self.isOn else { throw PhysicalControlError.stopped }
+            guard mine == self.generation, self.isOn else {
+                await session.stop()
+                throw PhysicalControlError.stopped
+            }
             self.runnerReady = true
             self.runnerProgress = nil
+            if runnerFirst {
+                self.becameReady()
+            }
             return session
         }
         runnerTask = task
@@ -383,9 +431,107 @@ final class PhysicalControlController {
                     control = nil
                     Task { await failed.stop() }
                 }
+                if runnerFirst {
+                    fail(error, generation: mine)
+                }
             }
             throw error
         }
+    }
+
+    // MARK: - AI Agent Coordinator Helpers
+
+    /// Waits briefly for an in-flight automatic Fast Input startup to settle so
+    /// agent calls made immediately after selecting an iPhone do not race `startAuto`.
+    func waitForAutoStartIfNeeded(timeout: Duration = .seconds(15)) async {
+        guard autoStarting else { return }
+        let deadline = ContinuousClock.now + timeout
+        while autoStarting && ContinuousClock.now < deadline {
+            do {
+                try await Task.sleep(for: readyPollInterval)
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// Returns a ready public XCTest runner for AI agent tools targeting `udid`,
+    /// starting it non-interactively if needed (never opens a modal team picker).
+    ///
+    /// Handles all controller states safely:
+    /// - Fast Input active (`lazyRunner == true`): wakes the lazy runner alongside Fast Input.
+    /// - Fast Input off or failed (`phase == .off`): transitions Control into runner-first
+    ///   lifecycle so `syncWithView()` / `viewSessionEnded()` always tear it down on deselect
+    ///   or window close.
+    /// - Auto-starting Fast Input: waits for `autoStarting` to settle first.
+    /// - Open human team picker: fails fast instead of blocking indefinitely.
+    func ensureRunnerForAgent(udid: String) async throws -> any PhysicalControlling {
+        await waitForAutoStartIfNeeded()
+        if hasPendingTeamPicker() {
+            throw PhysicalControlError.unsupported(
+                "A signing team picker sheet is open in Device Hub Pro. Choose a team there first."
+            )
+        }
+        let current = inputs()
+        guard let entry = current.entry,
+              entry.udid == udid,
+              entry.isEnabled,
+              entry.state == .ready,
+              viewSession(udid) != nil else {
+            throw PhysicalControlError.notReady
+        }
+        if runnerReady, let control, controlledUDID == udid {
+            return control
+        }
+        if let existingTask = runnerTask, controlledUDID == udid {
+            return try await existingTask.value
+        }
+        if isOn && controlledUDID == udid {
+            return try await startRunnerTask(entry: entry, interactive: false, runnerFirst: !lazyRunner)
+        }
+        // Control is currently off (Fast Input disabled or failed): enter runner-first lifecycle
+        // so deselect, window close, or quit cleanly stops the runner.
+        generation += 1
+        lastRevision = 0
+        message = nil
+        inputFailure = nil
+        controlledUDID = entry.udid
+        fastTried = true
+        lazyRunner = false
+        dropChromeButtons(quit: false)
+        phase = .preparing("Preparing the input runner…")
+        return try await startRunnerTask(entry: entry, interactive: false, runnerFirst: true)
+    }
+
+    /// Reports a fatal Fast Input failure encountered by an AI agent call so
+    /// the router clears the dead helper and Control updates its banner cleanly.
+    func noteAgentFastInputFailure(_ error: FastInputError) {
+        attached?.router.setFastInput(nil)
+        fastInputFailed(error)
+    }
+
+    /// Keeps controller orientation state aligned after an external `devicectl`
+    /// orientation change (such as MCP `set_device_settings`).
+    func noteExternalOrientation(_ pose: PhysicalControlOrientation) {
+        orientation = pose
+        applyPose(for: pose, animated: true)
+    }
+
+    /// Clears the runner's cached foreground-app candidate list after an app
+    /// install or launch, optionally prioritizing `bundleID`.
+    func invalidateRunnerCandidates(prioritizing bundleID: String?) {
+        guard let control else { return }
+        Task { await control.invalidateCandidates(prioritizing: bundleID) }
+    }
+
+    /// Displays a brief touch dot on the live stage when an AI agent taps,
+    /// giving the user clear visual feedback.
+    func flashAgentTouchFeedback(normalizedPoint: CGPoint) {
+        guard isOn else { return }
+        agentTouchFeedbackID &+= 1
+        let id = agentTouchFeedbackID
+        touch(.accepted(id: id, point: normalizedPoint))
+        touch(.finished(id: id))
     }
 
     /// Runs `action` on the runner, starting it first when it is not running;

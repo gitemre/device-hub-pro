@@ -136,9 +136,13 @@ extension AdbClient {
         }
     }
 
-    static func validatePackageName(_ package: String) throws {
+    public static func validatePackageName(_ package: String) throws {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._")
-        guard !package.isEmpty, package.unicodeScalars.allSatisfy(allowed.contains) else {
+        guard !package.isEmpty,
+              !package.hasPrefix("."),
+              !package.hasPrefix("-"),
+              package.unicodeScalars.allSatisfy(allowed.contains)
+        else {
             throw LanguageTimeError.invalidArgument("The package name \"\(package)\"")
         }
     }

@@ -111,6 +111,33 @@ public enum EmulatorControls {
         } ?? nil
     }
 
+    /// Sets the pose's vertical rotation to `degrees` (preserving any tilt on
+    /// the other axes). Safe to retry on a stale connection because the target
+    /// angle is absolute.
+    @discardableResult
+    public static func setRotation(port: Int, degrees: Float) async -> Bool {
+        guard degrees.isFinite else { return false }
+        let success = try? await EmulatorControl.withSharedClient(port: port, retryOnStaleConnection: true) { controller in
+            let model: Android_Emulation_Control_PhysicalModelValue = try await controller.getPhysicalModel(
+                .with { $0.target = .rotation },
+                options: .controls
+            )
+            var values = model.status == .ok && model.value.data.count >= 3
+                ? model.value.data
+                : [Float(0), Float(0), Float(0)]
+            values[2] = degrees
+            _ = try await controller.setPhysicalModel(
+                .with {
+                    $0.target = .rotation
+                    $0.value.data = values
+                },
+                options: .controls
+            )
+            return true
+        }
+        return success ?? false
+    }
+
     /// Adds `delta` degrees to the pose's vertical rotation, preserving any
     /// tilt on the other axes. Never retried on a stale connection: a rerun
     /// after the write landed would rotate twice.

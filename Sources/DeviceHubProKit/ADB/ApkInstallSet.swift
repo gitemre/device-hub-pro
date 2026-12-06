@@ -99,7 +99,7 @@ struct ApkInstallSet {
 
     /// The APKs to install from an extracted `.apks` archive (see the type's
     /// documentation for the rules).
-    private static func archiveApks(
+    static func archiveApks(
         in directory: URL,
         archiveName: String,
         deviceSdk: () async throws -> Int?
@@ -146,7 +146,24 @@ struct ApkInstallSet {
             }
             variant = chosen
         }
-        let apks = variant.paths.map { directory.appendingPathComponent($0) }
+        let rootPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var apks: [URL] = []
+        apks.reserveCapacity(variant.paths.count)
+        for relative in variant.paths {
+            guard !relative.isEmpty, !relative.hasPrefix("/"), !relative.hasPrefix("-") else {
+                throw AdbError.invalidInstallPackage(
+                    "\(archiveName) contains an invalid split path '\(relative)' in toc.pb"
+                )
+            }
+            let candidate = directory.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
+            guard candidate.path.hasPrefix(rootPrefix) else {
+                throw AdbError.invalidInstallPackage(
+                    "\(archiveName) contains a split path '\(relative)' that escapes the archive directory"
+                )
+            }
+            apks.append(candidate)
+        }
         if let missing = apks.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) {
             throw AdbError.invalidInstallPackage(
                 "\(archiveName) lists \(missing.lastPathComponent) in its toc.pb but does not contain it"

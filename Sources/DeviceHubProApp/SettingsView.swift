@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import DeviceHubProKit
+import DeviceHubProMCP
 
 /// App settings, hosted in the standard Settings window.
 struct SettingsView: View {
@@ -11,6 +12,9 @@ struct SettingsView: View {
     @State private var emulatorUpdateError: String?
     /// The image whose removal the alert is asking about.
     @State private var pendingRemoval: SystemImageRemovalPlan?
+    @State private var agentSetupFeedback: String?
+    @State private var agentSetupError: String?
+    @State private var selectedSkillDestination: AgentSetupInstaller.SkillDestination = .claudeCode
 
     var body: some View {
         Form {
@@ -251,6 +255,10 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section("AI Agents (MCP & CLI)") {
+                aiAgentsSection
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 560, idealWidth: 640, minHeight: 520, idealHeight: 760)
@@ -437,5 +445,216 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             model.setEmulatorBinaryPath(url.path)
         }
+    }
+
+    // MARK: - AI Agents (MCP & CLI)
+
+    @ViewBuilder
+    private var aiAgentsSection: some View {
+        Toggle("Allow AI agents to inspect devices (MCP & CLI)", isOn: Binding(
+            get: { model.preferences.mcpServerEnabled },
+            set: { model.agentService.setEnabled($0) }
+        ))
+
+        Text("Opens a local per-user Unix socket so Claude Code, Cursor, Codex, and the dhp CLI can list devices, take screenshots, read logs and crash reports, and save replays while Device Hub Pro is running. Off by default.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Toggle("Allow AI agents to control devices", isOn: Binding(
+            get: { model.preferences.mcpAllowControlActions },
+            set: { model.preferences.setMcpAllowControlActions($0) }
+        ))
+        .disabled(!model.preferences.mcpServerEnabled)
+
+        Text("Off by default: AI agents are read-only. Turning this on allows tap, swipe, typing, hardware buttons, app install/launch/terminate, deep links, virtual device boot/shutdown, and device controls (appearance, orientation, location, clipboard, foldable posture, simulation events).")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        Toggle("Include physical devices", isOn: Binding(
+            get: { model.preferences.mcpAllowPhysicalDevices },
+            set: { model.preferences.setMcpAllowPhysicalDevices($0) }
+        ))
+        .disabled(!model.preferences.mcpServerEnabled)
+
+        Text("Off by default: AI agents only see Android emulators and iOS simulators. Turning this on also allows connected Android phones and physical iPhones already enabled with \"Use This Device\u{2026}\". Physical iPhone interactive input and UI inspection only work while that iPhone is open in a visible Device Hub Pro window (using Fast Input and, for typing and UI trees, the signed XCTest runner). Destructive device management (reboot/unpair/pair/sysdiagnose) always remains disabled.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        LabeledContent("Status", value: aiAgentsStatusLabel)
+
+        if model.agentService.isListening && !model.agentService.connectedClients.isEmpty {
+            Text("Connected — try asking your agent to list devices, inspect the current screen, or run a built-in MCP prompt such as inspect_device or triage_crash.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        if let error = model.agentService.lastError {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+
+        if let warning = AgentSetupInstaller.relocationWarning(bundlePath: Bundle.main.bundlePath) {
+            Text(warning)
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Quick Setup Prompt")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Copy Setup Prompt") {
+                    copyToPasteboard(AgentSetupTemplates.agentSetupPrompt())
+                    agentSetupError = nil
+                    agentSetupFeedback = "Copied ready-to-paste setup prompt. Paste it into your AI agent (Claude Code, Cursor, Codex, Qwen Code, Antigravity, Gemini CLI) to configure MCP automatically."
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            Text("Fastest setup: paste this prompt into any AI coding agent to register the device-hub-pro MCP server in its config and verify the connection automatically.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ScrollView {
+                Text(AgentSetupTemplates.agentSetupPrompt())
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(8)
+            }
+            .frame(height: 108)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+            )
+        }
+
+        HStack(spacing: 8) {
+            Button("Copy Claude Code Command") {
+                let cliPath = AgentSetupInstaller.bundledCLIURL().path
+                copyToPasteboard(AgentSetupTemplates.claudeCodeCommand(cliPath: cliPath))
+                agentSetupError = nil
+                agentSetupFeedback = "Copied Claude Code MCP command to the clipboard."
+            }
+            Button("Copy MCP JSON") {
+                let cliPath = AgentSetupInstaller.bundledCLIURL().path
+                copyToPasteboard(AgentSetupTemplates.mcpJSONConfig(cliPath: cliPath))
+                agentSetupError = nil
+                agentSetupFeedback = "Copied MCP JSON config for Cursor / Claude Desktop / Codex."
+            }
+            Button("Install dhp CLI") {
+                installCLISymlink()
+            }
+        }
+
+        HStack(spacing: 8) {
+            Picker("Agent Skill", selection: $selectedSkillDestination) {
+                ForEach(AgentSetupInstaller.SkillDestination.allCases) { dest in
+                    Text(dest.label).tag(dest)
+                }
+            }
+            .labelsHidden()
+            Button("Install SKILL.md") {
+                installAgentSkill()
+            }
+            Button("Copy SKILL.md") {
+                copyToPasteboard(AgentSetupTemplates.skillMarkdown)
+                agentSetupError = nil
+                agentSetupFeedback = "Copied SKILL.md to the clipboard."
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("After Setup — Example Prompts")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Open AI Agents Guide") {
+                    NSWorkspace.shared.open(AgentSetupTemplates.guideURL)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+            HStack(spacing: 6) {
+                ForEach(AgentSetupTemplates.usageExamples) { example in
+                    Button(example.title) {
+                        copyToPasteboard(example.prompt)
+                        agentSetupError = nil
+                        agentSetupFeedback = "Copied \"\(example.title)\" example prompt to the clipboard."
+                    }
+                    .controlSize(.small)
+                }
+            }
+            Text("Click an example to copy a ready-to-paste prompt. Clients supporting MCP prompts also expose inspect_device, triage_crash, verify_ui_flow, audit_dark_and_landscape, and reproduce_with_replay.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        if let feedback = agentSetupFeedback {
+            Text(feedback)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        if let error = agentSetupError {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+        }
+    }
+
+    private var aiAgentsStatusLabel: String {
+        guard model.preferences.mcpServerEnabled else { return "Off" }
+        guard model.agentService.isListening else { return "Not listening" }
+        let mode = model.preferences.mcpAllowControlActions ? "Read + Control" : "Read-only"
+        let clients = model.agentService.connectedClients
+        if clients.isEmpty { return "Listening (\(mode)) · no clients connected" }
+        let names = clients.map(\.name).joined(separator: ", ")
+        return "Listening (\(mode)) · \(clients.count) connected (\(names))"
+    }
+
+    private func installCLISymlink() {
+        agentSetupError = nil
+        agentSetupFeedback = nil
+        let source = AgentSetupInstaller.bundledCLIURL()
+        let targetDir = AgentSetupInstaller.preferredInstallDirectory()
+        do {
+            let outcome = try AgentSetupInstaller.installCLISymlink(
+                sourceCLI: source,
+                bundlePath: Bundle.main.bundlePath,
+                targetDirectory: targetDir
+            )
+            if let hint = outcome.pathHint {
+                agentSetupFeedback = "Installed symlink at \(outcome.installedPath). \(hint)"
+            } else {
+                agentSetupFeedback = "Installed symlink at \(outcome.installedPath)."
+            }
+        } catch {
+            agentSetupError = "\(error)"
+        }
+    }
+
+    private func installAgentSkill() {
+        agentSetupError = nil
+        agentSetupFeedback = nil
+        do {
+            let url = try AgentSetupInstaller.installSkill(destination: selectedSkillDestination)
+            agentSetupFeedback = "Installed Agent Skill at \(url.path)."
+        } catch {
+            agentSetupError = "\(error)"
+        }
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 }

@@ -55,6 +55,9 @@ final class SimulatorInventory {
     /// read at runtime from the user's Xcode and never kept on disk. A
     /// device type whose plist has no usable display maps to nil.
     private(set) var displayShapes: [String: DisplayShape?] = [:]
+    /// The main display scale (pixels per point, e.g. 2.0 or 3.0) from each
+    /// device type's `capabilities.plist` (`SimulatorDisplayProfile.scale`).
+    private(set) var displayScales: [String: Double] = [:]
     /// The Apple chrome of each device type the stage has drawn, by device
     /// type identifier (`AppleChromeFrameProvider`: the chrome its display
     /// names, read at runtime from Xcode's DeviceKit and never kept on
@@ -192,6 +195,16 @@ final class SimulatorInventory {
         guard let identifier = entry.deviceTypeIdentifier else { return nil }
         if litPanel(of: entry) == .inner, let inner = foldables[identifier] { return inner.innerShape }
         return displayShapes[identifier] ?? nil
+    }
+
+    /// Authoritative Retina scale factor (pixels per point) for `entry`'s active
+    /// panel from `capabilities.plist`, once `loadDisplayShape(for:)` ran.
+    func displayScale(for entry: SimulatorEntry) -> Double? {
+        guard let identifier = entry.deviceTypeIdentifier else { return nil }
+        if litPanel(of: entry) == .inner, let inner = foldables[identifier] {
+            return inner.panels.inner.scale
+        }
+        return displayScales[identifier]
     }
 
     /// Whether `entry`'s display was read (with or without a result).
@@ -338,10 +351,10 @@ final class SimulatorInventory {
         }
         let deviceKit = apple?.deviceKit
         let developerDir = toolchain?.developerDirectory
-        let (shape, chrome, foldable) = await Task.detached(priority: .userInitiated) {
-            () -> (DisplayShape?, AppleChromeFrame?, SimulatorFoldable?) in
+        let (shape, scale, chrome, foldable) = await Task.detached(priority: .userInitiated) {
+            () -> (DisplayShape?, Double?, AppleChromeFrame?, SimulatorFoldable?) in
             let bundle = URL(fileURLWithPath: bundlePath, isDirectory: true)
-            guard let profile = SimulatorDisplayProfile.read(deviceTypeBundle: bundle) else { return (nil, nil, nil) }
+            guard let profile = SimulatorDisplayProfile.read(deviceTypeBundle: bundle) else { return (nil, nil, nil, nil) }
             func chrome(_ display: SimulatorDisplayProfile) -> AppleChromeFrame? {
                 deviceKit.flatMap { AppleChromeFrameProvider(deviceKit: $0).frame(deviceTypeBundle: bundle, display: display) }
             }
@@ -355,9 +368,10 @@ final class SimulatorInventory {
                     }
                 )
             }
-            return (profile.displayShape(id: "simulator:\(identifier)"), chrome(profile), foldable)
+            return (profile.displayShape(id: "simulator:\(identifier)"), profile.scale, chrome(profile), foldable)
         }.value
         if let foldable { foldables[identifier] = foldable }
+        if let scale { displayScales[identifier] = scale }
         chromeFrames[identifier] = .some(chrome)
         displayShapes[identifier] = .some(shape)
     }
@@ -652,6 +666,7 @@ final class SimulatorInventory {
         shapesReadWithoutCatalog = []
         for identifier in pending {
             displayShapes[identifier] = nil
+            displayScales[identifier] = nil
             chromeFrames[identifier] = nil
             guard let type = deviceTypes.first(where: { $0.identifier == identifier }) else { continue }
             Task { [weak self] in

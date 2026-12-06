@@ -402,4 +402,102 @@ NS_SWIFT_NAME(SimBridgeHardwareKeyboard)
 
 @end
 
+// MARK: - Accessibility
+
+/// Thread-safe, main-queue-safe cancellation token for an in-flight
+/// accessibility tree read. Calling `cancel` from any queue (including the main
+/// queue) cancels the active XPC connection so any blocked reply wait wakes
+/// immediately.
+NS_SWIFT_SENDABLE
+NS_SWIFT_NAME(SimBridgeAccessibilityCancelToken)
+@interface AQSBAccessibilityCancelToken : NSObject
+
+- (instancetype)init NS_DESIGNATED_INITIALIZER;
+- (void)cancel;
+@property (readonly, getter=isCancelled) BOOL cancelled;
+
+@end
+
+/// Plain-value node read from CoreSimulatorBridge's accessibility service.
+/// Frames are in the translator's point coordinates and already sanitized
+/// (non-finite / null / infinite / negative-size frames set `hasFrame = NO`).
+/// Password / secure text field values are redacted before leaving the bridge.
+NS_SWIFT_SENDABLE
+NS_SWIFT_NAME(SimBridgeAccessibilityNode)
+@interface AQSBAccessibilityNode : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+@property (readonly) int32_t pid;
+@property (readonly) uint64_t objectID;
+@property (readonly) BOOL hasFrame;
+@property (readonly) CGRect frame;
+/// Raw BridgeAXTranslatorRole integer (0 when absent/unknown).
+@property (readonly) NSInteger roleCode;
+/// Raw BridgeAXTranslatorSubrole integer (0 when absent; 5 = SecureTextField).
+@property (readonly) NSInteger subroleCode;
+@property (readonly) BOOL isRemoteElement;
+@property (readonly, copy, nullable) NSString *label;
+@property (readonly, copy, nullable) NSString *value;
+@property (readonly, copy, nullable) NSString *identifier;
+@property (readonly, copy, nullable) NSString *placeholder;
+@property (readonly, copy, nullable) NSString *helpText;
+@property (readonly, copy, nullable) NSString *roleDescription;
+@property (readonly) uint64_t traits;
+@property (readonly) BOOL enabled;
+@property (readonly) BOOL focused;
+@property (readonly) BOOL selected;
+@property (readonly) BOOL expanded;
+@property (readonly) BOOL secure;
+@property (readonly, copy) NSArray<AQSBAccessibilityNode *> *children;
+
+@end
+
+/// One accessibility tree read from a booted simulator.
+NS_SWIFT_SENDABLE
+NS_SWIFT_NAME(SimBridgeAccessibilitySnapshot)
+@interface AQSBAccessibilitySnapshot : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+/// One or more top-level roots (e.g. frontmost app plus a system alert overlay).
+@property (readonly, copy) NSArray<AQSBAccessibilityNode *> *roots;
+@property (readonly) NSUInteger visitedCount;
+@property (readonly) BOOL truncated;
+@property (readonly) double elapsedMilliseconds;
+
+@end
+
+/// Reads a booted simulator's frontmost accessibility tree directly over
+/// CoreSimulatorBridge's `com.apple.CoreSimulator.accessibility` XPC service
+/// (without loading SimulatorKit or touching the AXPTranslator singleton).
+///
+/// Must not run on the main queue (`AQSBEnterBridge()` asserts it).
+NS_SWIFT_SENDABLE
+NS_SWIFT_NAME(SimBridgeAccessibility)
+@interface AQSBAccessibility : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+
+- (instancetype)initWithUDID:(NSString *)udid
+               deviceSetPath:(nullable NSString *)deviceSetPath
+                developerDir:(NSString *)developerDir NS_DESIGNATED_INITIALIZER
+    NS_SWIFT_NAME(init(udid:deviceSetPath:developerDir:));
+
+/// Reads the frontmost accessibility hierarchy for `displayID` (0 = main display).
+/// Returns nil with `error` on load, lookup, timeout, cancellation, or API error.
+- (nullable AQSBAccessibilitySnapshot *)readFrontmostTreeWithDisplayID:(uint32_t)displayID
+                                                              maxDepth:(NSUInteger)maxDepth
+                                                              maxNodes:(NSUInteger)maxNodes
+                                                        elementTimeout:(NSTimeInterval)elementTimeout
+                                                          queryTimeout:(NSTimeInterval)queryTimeout
+                                                           cancelToken:(nullable AQSBAccessibilityCancelToken *)cancelToken
+                                                                 error:(NSError **)error
+    NS_SWIFT_NAME(readFrontmostTree(displayID:maxDepth:maxNodes:elementTimeout:queryTimeout:cancelToken:));
+
+@end
+
 NS_ASSUME_NONNULL_END
