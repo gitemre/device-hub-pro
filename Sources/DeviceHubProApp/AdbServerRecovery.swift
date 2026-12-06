@@ -35,13 +35,15 @@ final class AdbServerRecovery {
         var services: @Sendable () async -> [WirelessPairing.MdnsService]
         var restart: @Sendable () async throws -> Void
         var canReach: @Sendable (_ host: String, _ port: Int) async -> Bool
+        var hasActiveForwards: @Sendable () async -> Bool = { false }
 
         static func live(_ client: AdbClient) -> Probes {
             Probes(
                 mdnsRunning: { await client.mdnsDaemonRunning() },
                 services: { (try? await client.mdnsServices()) ?? [] },
                 restart: { try await client.restartServer() },
-                canReach: { host, port in await LocalReachability.canReach(host: host, port: port) }
+                canReach: { host, port in await LocalReachability.canReach(host: host, port: port) },
+                hasActiveForwards: { await client.hasActivePortForwards() }
             )
         }
     }
@@ -180,12 +182,16 @@ final class AdbServerRecovery {
         }
         let running = await probes.mdnsRunning()
         let services = running ? await probes.services() : []
+        var busy = isBusy()
+        if !busy, running {
+            busy = await probes.hasActiveForwards()
+        }
         let input = AdbBlockedInput(
             inApp: observed,
             adbServices: services,
             adbMdnsRunning: running,
             noRouteToReachableHost: noRoute,
-            busy: isBusy(),
+            busy: busy,
             now: now()
         )
         let result = AdbBlockedDetector.evaluate(state: state, input: input)

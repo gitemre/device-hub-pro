@@ -15,6 +15,7 @@ final class AdbServerRecoveryTests: XCTestCase {
         var mdnsChecks = 0
         var services: [WirelessPairing.MdnsService] = []
         var running = true
+        var hasActiveForwards = false
     }
 
     private struct EmptyBrowser: AdbServiceBrowsing {
@@ -28,7 +29,8 @@ final class AdbServerRecoveryTests: XCTestCase {
             mdnsRunning: { counter.mdnsChecks += 1; return counter.running },
             services: { counter.services },
             restart: { counter.restarts += 1 },
-            canReach: { _, _ in true }
+            canReach: { _, _ in true },
+            hasActiveForwards: { counter.hasActiveForwards }
         )
         return AdbServerRecovery(probes: probes, browser: EmptyBrowser(), status: status, now: { clock.date })
     }
@@ -74,6 +76,22 @@ final class AdbServerRecoveryTests: XCTestCase {
         }
         XCTAssertEqual(counter.restarts, 0, "never while busy")
         busy = false
+        clock.advance(4)
+        await recovery.check()
+        XCTAssertEqual(counter.restarts, 1)
+    }
+
+    func testActivePortForwardsDeferRestartUntilCleared() async {
+        let counter = Counter(), clock = Clock()
+        counter.hasActiveForwards = true
+        let recovery = makeRecovery(counter: counter, clock: clock)
+        recovery.apply(.services([phone]))
+        for _ in 0..<4 {
+            clock.advance(10)
+            await recovery.check()
+        }
+        XCTAssertEqual(counter.restarts, 0, "never kill adb while external forwards like flutter run are active")
+        counter.hasActiveForwards = false
         clock.advance(4)
         await recovery.check()
         XCTAssertEqual(counter.restarts, 1)

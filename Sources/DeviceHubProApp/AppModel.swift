@@ -410,7 +410,8 @@ final class AppModel {
 
     private func restartAdbIfDiscoveryIsOff() async {
         guard let adbClient, adbClient.isResolved, !isAdbRestartUnsafe,
-              await adbClient.mdnsDiscoveryDisabled()
+              await adbClient.mdnsDiscoveryDisabled(),
+              await !adbClient.hasActivePortForwards()
         else { return }
         do {
             try await adbClient.restartServer()
