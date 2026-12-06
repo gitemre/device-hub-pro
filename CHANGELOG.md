@@ -6,6 +6,15 @@ All notable changes to Device Hub Pro are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-06
+
+### Added
+
+- **AI Agents (MCP & CLI):** Built-in local MCP server (`dhp mcp`) and bundled `dhp` CLI exposing 27 device tools and 5 workflow prompts across Android emulators, Android phones, iOS simulators and physical iPhones.
+- **UI hierarchy and semantic targeting:** Agents can inspect accessibility trees (`get_ui_tree`), tap or wait for elements by label or identifier (`tap_element`, `wait_for_element`), read logs and crash reports, capture screenshots, install/launch apps, open deep links and change Controls.
+- **Settings ▸ AI Agents:** Turn on the local server (off by default), configure per-platform read/control toggles, install the `dhp` CLI or Agent Skill, and copy a ready-to-paste Setup Prompt for Claude Code, Cursor, Codex, Antigravity, Windsurf or any stdio MCP client.
+- **Side-by-side Split View:** View and interact with two devices side by side in one main window (`View ▸ Split View`, `⌥⌘S`) with a resizable divider whose position is remembered across launches. Clicking either pane directs the sidebar, inspector, menus and toolbar there while taps still reach the device.
+
 ## [1.2.0] - 2026-10-22
 
 ### Added
