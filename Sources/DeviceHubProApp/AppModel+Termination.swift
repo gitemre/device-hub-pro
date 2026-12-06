@@ -61,6 +61,9 @@ extension AppModel {
     /// Whatever is still pending after `timeout` is abandoned, so quitting
     /// never hangs.
     func prepareForTermination(timeout: Duration = AppModel.quitCleanupLimit) async {
+        // Close and unlink the local AI Agents socket synchronously before any
+        // bounded teardown work so no client hangs and no stale socket remains.
+        agentService.stopSynchronously()
         services.clipboardPoll.stop()
         // The soft keyboards' put-back is independent of every teardown
         // below, so it starts first and runs beside them.
@@ -129,6 +132,7 @@ extension AppModel {
     /// asynchronous runs after it, so it only stops what stops at once.
     /// Idempotent — after `prepareForTermination` there is nothing left.
     func terminationBackstop() {
+        agentService.stopSynchronously()
         for workspace in registry.workspaces {
             if workspace.mirror.session != nil {
                 workspace.tearDownMirror(cause: .quit)

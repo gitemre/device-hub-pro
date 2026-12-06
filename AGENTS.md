@@ -219,9 +219,16 @@ captures. A device build of the verifier comes from
   time by the runner); the token, the team, the UDID and the tunnel address are never logged,
   printed, committed or shown (messages are redacted; the team lives only in the app's
   preferences). The runner's spike helpers (`/launch`, `/probe`, `/host`, `/ifaddrs`,
-  `/screenshot`) are never requested by the app. A live run takes the shared phone lock, needs
-  an unlocked phone, drives only the host app or the home screen (never a third-party app's
-  content), and restores portrait and the home screen; if Xcode asks for any credential, stop.
+  `/screenshot`) are never requested by the app. Its closed endpoint set includes `POST /tree`
+  (public `XCUIElement.snapshot()`, with in-runner `secureTextField` and keyboard QuickType/OTP
+  redaction) for AI Agent UI inspection. AI Agent physical iPhone input and UI inspection require
+  the phone to be enabled, ready, and visibly open in a Device Hub Pro window (`isStageVisible`,
+  `contextIsSelection`, `selectedDeviceHasSession`), route strictly through
+  `PhysicalControlController` (non-interactive signing team resolution; never opening a modal
+  team picker), and never build/install/launch the runner without `mcpAllowControlActions`. A live
+  run takes the shared phone lock, needs an unlocked phone, drives only the host app or the home
+  screen (never a third-party app's content), and restores portrait and the home screen; if Xcode
+  asks for any credential, stop.
 
 ## Private APIs and kill switches
 
@@ -250,6 +257,13 @@ alternative stays the fallback.
   `Sources/DeviceHubProKit/Apple/FastInput/` (`FastInputSourceGuardTests`).
 - **Simulator bridge** (`DHP_DISABLE_SIMBRIDGE`, `DHP_SIMBRIDGE_ALLOW_UNTESTED`):
   `Sources/DeviceHubProSimBridge`, provenance in its `PROVENANCE.md`.
+- **Simulator accessibility** (`DHP_DISABLE_SIMULATOR_ACCESSIBILITY`): AI Agent UI tree
+  inspection on booted iOS simulators (`AQSBAccessibility.m` inside `DeviceHubProSimBridge`,
+  `SimulatorAccessibilityReader`) loads `AccessibilityPlatformTranslation` via `dlopen` (never
+  linked, never `SimulatorKit`, never touches the `AXPTranslator` singleton) and sends
+  `NSSecureCoding` requests over `com.apple.CoreSimulator.accessibility` (entries in the bridge's
+  `PROVENANCE.md`). Off when `DHP_DISABLE_SIMULATOR_ACCESSIBILITY=1` or `DHP_DISABLE_SIMBRIDGE=1`.
+  Canary: `DeviceHubProSimBridgeSmoke --udid <UDID> --ax` and `SimBridgeSmokeTests`.
 - **Simulator fold** (`DHP_DISABLE_SIMULATOR_FOLD`): a foldable simulator's hinge (iPhone Duo)
   goes over the bridge's input connection as a vendor-defined dtuhidd event (`SimulatorFold`,
   `SimulatorFoldSender`; entries in the bridge's `PROVENANCE.md`). Its canary is

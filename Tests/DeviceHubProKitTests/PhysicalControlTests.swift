@@ -251,13 +251,13 @@ final class PhysicalControlTests: XCTestCase {
             .status, .screen, .orientation, .stop,
             .tap(x: 0, y: 0, ref: nil), .swipe(x1: 0, y1: 0, x2: 1, y2: 1, duration: 1, ref: nil),
             .type(text: "a", bundleID: "b.c"), .button(.home), .setOrientation(.portrait), .foreground(ids: ["a.b"]),
-            .siri(text: nil), .appSwitcher,
+            .siri(text: nil), .appSwitcher, .tree(),
         ]
         XCTAssertEqual(
             Set(requests.map(\.path)),
             [
                 "/status", "/screen", "/orientation", "/stop", "/tap", "/swipe", "/type", "/button", "/foreground",
-                "/siri", "/appSwitcher",
+                "/siri", "/appSwitcher", "/tree",
             ]
         )
     }
@@ -270,7 +270,7 @@ final class PhysicalControlTests: XCTestCase {
         let transport = PhysicalControlURLSessionTransport(endpoint: endpoint)
         let requests: [PhysicalControlRequest] = [
             .status, .screen, .stop, .tap(x: 1, y: 2, ref: nil), .foreground(ids: ["a.b"]), .button(.home),
-            .siri(text: "hi"), .appSwitcher,
+            .siri(text: "hi"), .appSwitcher, .tree(refs: ["a.b"]),
         ]
         for request in requests {
             let url = transport.urlRequest(for: request, timeout: .seconds(3))

@@ -110,9 +110,14 @@ check_nested_code() {
         if ! grep -q 'flags=.*runtime' <<< "$details"; then
             printf 'notarize: %s lacks the hardened runtime\n' "$code" >&2; bad=1
         fi
-    done < <(find "$app/Contents/Frameworks" \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' -o -name '*.dylib' -o -name Autoupdate \) -not -type l -not -path '*/Versions/Current/*')
+    done < <(
+        find "$app/Contents/Frameworks" \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' -o -name '*.dylib' -o -name Autoupdate \) -not -type l -not -path '*/Versions/Current/*'
+        if [[ -x "$app/Contents/MacOS/dhp" ]]; then
+            printf '%s\n' "$app/Contents/MacOS/dhp"
+        fi
+    )
     ((bad == 0)) || die "nested code in $app would be rejected by the notary service (re-run Scripts/package-app.sh --sign ...)"
-    note "Checked $count nested code item(s) under Contents/Frameworks"
+    note "Checked $count nested code item(s) under Contents/Frameworks and Contents/MacOS"
 }
 
 if [[ "$kind" == "app" ]]; then

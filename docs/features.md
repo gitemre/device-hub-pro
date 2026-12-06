@@ -530,6 +530,15 @@ When the tools are installed, the app offers to create your first emulator.
 - **Several windows and tabs.** ⌘T opens a new tab and ⇧⌘N a new window (File menu), and a
   sidebar row's menu has Open in New Window and Open in New Tab. A device is mirrored in one
   window at a time.
+- **AI Agents (MCP & CLI).** Settings ▸ AI Agents (MCP & CLI) runs an opt-in local Unix-socket
+  server (`dhp mcp`) and ships the bundled `dhp` CLI inside `Contents/MacOS/dhp` (27 tools and
+  5 built-in MCP workflow prompts across Android emulators/phones, iOS simulators, and enabled
+  physical iPhones). All three tiers — inspect, control actions, and physical devices — are off
+  by default; Settings includes a one-click machine-independent **Copy Setup Prompt** preview,
+  Claude Code / JSON config copiers, non-root `dhp` CLI and `SKILL.md` installers, and example
+  prompts. Physical iPhone input and UI inspection require the phone to be open in a visible
+  Device Hub Pro window and redact password fields and keyboard QuickType/OTP suggestions. See
+  [AI Agents (MCP & CLI)](ai-agents.md) for setup, recipes, and the full tool reference.
 - **Inspired by Xcode's Device Hub, works alongside it.** Device Hub Pro is an independent
   tool, not affiliated with Apple. Its shell (sidebar, toolbar, stage pill, inspector)
   follows Device Hub's look; the measured values live in

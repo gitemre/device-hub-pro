@@ -132,12 +132,12 @@ note "Signed: $SIGNING, flags $CODE_FLAGS, Team ID ${TEAM_ID:-none}"
 
 # Nothing private may be linked: CoreSimulator is dlopen'ed and the *_4sim
 # functions are found with dlsym.
-LINKED_PRIVATE="$(nm -u "$SMOKE" | grep -E '_4sim|OBJC_CLASS_\$_Sim' || true)"
+LINKED_PRIVATE="$(nm -u "$SMOKE" | grep -E '_4sim|OBJC_CLASS_\$_(Sim|AXP)' || true)"
 if [[ -n "$LINKED_PRIVATE" ]]; then
     printf 'FAIL nm -u lists private symbols:\n%s\n' "$LINKED_PRIVATE" >&2
     exit 1
 fi
-note "nm -u: no _4sim or OBJC_CLASS_\$_Sim symbols"
+note "nm -u: no _4sim, OBJC_CLASS_\$_Sim, or OBJC_CLASS_\$_AXP symbols"
 
 note "Creating $DEVICE_TYPE on $RUNTIME in $SET_DIR"
 # Checked before it becomes UDID: cleanup deletes whatever UDID names.

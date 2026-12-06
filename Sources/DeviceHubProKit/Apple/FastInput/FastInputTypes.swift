@@ -92,6 +92,89 @@ public protocol FastInputSending: Sendable {
     /// One keyboard report holding exactly `usages` (HID usages 1...0xE7, modifiers
     /// included; empty = all up): the Mac drives the held set.
     func keys(_ usages: [Int]) async throws
+    /// Atomic single tap at portrait panel `point` held for `holdMs` milliseconds.
+    func tap(_ point: CGPoint, holdMs: Int) async throws
+    /// Gesture-atomic swipe from `from` to `to` (portrait panel coordinates `0...1`)
+    /// over `durationMs`, with cancellation-safe finger release.
+    func performSwipe(from: CGPoint, to: CGPoint, durationMs: Int, useEdge: Bool) async throws
+    /// Gesture-atomic HID button hold (`down` -> sleep `holdMs` -> guaranteed `up`).
+    func pressHID(page: Int, usage: Int, holdMs: Int) async throws
+}
+
+public extension FastInputSending {
+    func tap(_ point: CGPoint, holdMs: Int) async throws {
+        try await down(point)
+        do {
+            let clamped = max(10, min(5000, holdMs))
+            try await Task.sleep(for: .milliseconds(clamped))
+            try await up(point)
+        } catch {
+            await Task { try? await self.up(point) }.value
+            throw error
+        }
+    }
+
+    func performSwipe(from: CGPoint, to: CGPoint, durationMs: Int, useEdge: Bool) async throws {
+        let clampedDuration = max(50, min(5000, durationMs))
+        let steps = max(4, min(60, clampedDuration / 16))
+        let stepMs = max(8, clampedDuration / steps)
+        var activeEdge = useEdge
+        var lastPoint = from
+        if activeEdge {
+            do {
+                try await edge(.down, from)
+            } catch FastInputError.commandFailed(7, _) {
+                activeEdge = false
+                try await down(from)
+            }
+        } else {
+            try await down(from)
+        }
+        do {
+            for step in 1...steps {
+                try await Task.sleep(for: .milliseconds(stepMs))
+                let t = Double(step) / Double(steps)
+                let next = CGPoint(
+                    x: from.x + (to.x - from.x) * t,
+                    y: from.y + (to.y - from.y) * t
+                )
+                lastPoint = next
+                if activeEdge {
+                    try await edge(.move, next)
+                } else {
+                    try await move(next)
+                }
+            }
+            if activeEdge {
+                try await edge(.up, to)
+            } else {
+                try await up(to)
+            }
+        } catch {
+            let releasePoint = lastPoint
+            let releaseEdge = activeEdge
+            await Task {
+                if releaseEdge {
+                    try? await self.edge(.up, releasePoint)
+                } else {
+                    try? await self.up(releasePoint)
+                }
+            }.value
+            throw error
+        }
+    }
+
+    func pressHID(page: Int, usage: Int, holdMs: Int) async throws {
+        let clamped = max(10, min(5000, holdMs))
+        try await hid(page: page, usage: usage, down: true)
+        do {
+            try await Task.sleep(for: .milliseconds(clamped))
+            try await hid(page: page, usage: usage, down: false)
+        } catch {
+            await Task { try? await self.hid(page: page, usage: usage, down: false) }.value
+            throw error
+        }
+    }
 }
 
 public enum FastInputKeyAction: String, Sendable, Equatable {

@@ -3,19 +3,19 @@ import Foundation
 /// The `adb shell input` commands that type for a guest without the
 /// emulator's keyboard (`EmulatorKeyRoute.adbInput`), where the emulator's
 /// own key sends are dropped.
-enum AdbTextInput {
+public enum AdbTextInput {
     /// `KEYCODE_ENTER` and `KEYCODE_TAB` (SOURCE-DERIVED: AOSP
     /// `frameworks/base/core/java/android/view/KeyEvent.java`), for the
     /// newline and tab a typed run can hold: `input text` cannot type
     /// control characters.
-    static let enterKeyCode = 66
-    static let tabKeyCode = 61
+    public static let enterKeyCode = 66
+    public static let tabKeyCode = 61
 
     /// `KEYCODE_CTRL_LEFT` and `KEYCODE_V` (Ctrl+V, the shortcut the
     /// emulator route pastes with) and `KEYCODE_PASTE` (SOURCE-DERIVED:
     /// `KeyEvent.java`).
-    static let pasteCombination = ["input", "keycombination", "113", "50"]
-    static let pasteKey = ["input", "keyevent", "279"]
+    public static let pasteCombination = ["input", "keycombination", "113", "50"]
+    public static let pasteKey = ["input", "keyevent", "279"]
 
     /// The first API level whose `input keycombination` holds Ctrl while it
     /// presses V. SOURCE-DERIVED from AOSP `platform/frameworks/base`:
@@ -29,7 +29,7 @@ enum AdbTextInput {
     ///   (`Input.onRun` throws "Unknown command"), and `input` still exits 0
     ///   (`BaseCommand.run` prints the usage to stderr and returns), so its
     ///   failure cannot be told from a paste.
-    static let keyCombinationMinimumAPI = 33
+    public static let keyCombinationMinimumAPI = 33
 
     /// The paste for a guest at `sdkLevel`: Ctrl+V where `keycombination`
     /// holds Ctrl, else the paste key, which a `TextView` handles from API
@@ -37,13 +37,13 @@ enum AdbTextInput {
     /// android11-release) and which pasted in the Settings search field on
     /// API 37. An unknown level takes the paste key: it may not paste
     /// everywhere, but it never types a wrong character.
-    static func pasteCommand(sdkLevel: Int?) -> [String] {
+    public static func pasteCommand(sdkLevel: Int?) -> [String] {
         guard let sdkLevel, sdkLevel >= keyCombinationMinimumAPI else { return pasteKey }
         return pasteCombination
     }
 
     /// The longest text one `input text` carries; a longer run is split.
-    static let chunkLimit = 200
+    public static let chunkLimit = 200
 
     /// The commands that type `text`, a typed run (`TextRun.typed`: printable
     /// ASCII, newline and tab), in order.
@@ -54,7 +54,7 @@ enum AdbTextInput {
     /// `InputShellCommand.sendText`), so a literal `%` followed by `s` is
     /// cut between the two into separate calls. Newline and tab are key
     /// presses.
-    static func commands(typing text: String) -> [[String]] {
+    public static func commands(typing text: String) -> [[String]] {
         var commands: [[String]] = []
         var chunk = ""
         func flush() {

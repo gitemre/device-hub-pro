@@ -1,8 +1,8 @@
 #import "AQSBDevice.h"
 #import "AQSBGuard.h"
 #import "AQSBPrivateAPI.h"
+#import "AQSBXPC.h"
 
-#import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <os/lock.h>
 #import <xpc/xpc.h>
@@ -28,23 +28,6 @@ static double AQSBNowMilliseconds(void) {
 
 static dispatch_time_t AQSBDeadline(NSTimeInterval seconds) {
     return dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC));
-}
-
-/// The libxpc simulator entry points, found once with dlsym.
-typedef struct {
-    AQSBEndpointCreateMachPort4SimFn endpointFromPort;
-    AQSBConnectionEnableSim2Host4SimFn enableSim2Host;
-} AQSBXPCSimSymbols;
-
-static BOOL AQSBLookUpXPCSimSymbols(AQSBXPCSimSymbols *symbols) {
-    static dispatch_once_t once;
-    static AQSBXPCSimSymbols found;
-    dispatch_once(&once, ^{
-        found.endpointFromPort = (AQSBEndpointCreateMachPort4SimFn)dlsym(RTLD_DEFAULT, "xpc_endpoint_create_mach_port_4sim");
-        found.enableSim2Host = (AQSBConnectionEnableSim2Host4SimFn)dlsym(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim");
-    });
-    *symbols = found;
-    return found.endpointFromPort != NULL && found.enableSim2Host != NULL;
 }
 
 /// dtuhidd's vendor-defined service, which posts on its AVP custom service.
@@ -207,7 +190,7 @@ static xpc_object_t AQSBBarrierMessage(void) {
         xpc_connection_cancel(broken);
     }
 
-    xpc_connection_t connection = [self attemptWithSymbols:symbols generation:generation wake:wake error:error];
+    xpc_connection_t connection = [self attemptWithGeneration:generation wake:wake error:error];
 
     os_unfair_lock_lock(&_stateLock);
     if (_pendingWake == wake) {
@@ -232,10 +215,9 @@ static NSError *AQSBCancelledError(void) {
 /// Each attempt repeats the service lookup: it fails while dtuhidd's job is
 /// mid-respawn, which is the very state being retried out of (idb). Between
 /// its blocking steps the loop checks for a `disconnect`.
-- (nullable xpc_connection_t)attemptWithSymbols:(AQSBXPCSimSymbols)symbols
-                                     generation:(uint64_t)generation
-                                           wake:(dispatch_semaphore_t)wake
-                                          error:(NSError **)error {
+- (nullable xpc_connection_t)attemptWithGeneration:(uint64_t)generation
+                                              wake:(dispatch_semaphore_t)wake
+                                             error:(NSError **)error {
     double started = AQSBNowMilliseconds();
     NSInteger attempts = MAX(1, self.livenessAttempts);
     NSError *lastFailure = nil;
@@ -286,20 +268,12 @@ static NSError *AQSBCancelledError(void) {
             continue;
         }
 
-        // The endpoint consumes the lookup's send right; both creators return +1.
-        void *rawEndpoint = symbols.endpointFromPort(port, 0, 0);
-        if (!rawEndpoint) {
-            lastFailure = AQSBMakeError(AQSBErrorServiceLookupFailed, @"xpc_endpoint_create_mach_port_4sim returned NULL", nil);
-            continue;
-        }
-        xpc_endpoint_t endpoint = (__bridge_transfer xpc_endpoint_t)rawEndpoint;
-        xpc_connection_t connection = xpc_connection_create_from_endpoint(endpoint);
+        NSError *xpcError = nil;
+        xpc_connection_t connection = AQSBCreateSimulatorXPCConnection(port, &xpcError);
         if (!connection) {
-            lastFailure = AQSBMakeError(AQSBErrorServiceLookupFailed, @"xpc_connection_create_from_endpoint returned NULL", nil);
+            lastFailure = xpcError ?: AQSBMakeError(AQSBErrorServiceLookupFailed, @"failed to create XPC connection", nil);
             continue;
         }
-        // Without this the service observes the peer but never a payload (idb).
-        symbols.enableSim2Host((__bridge void *)connection);
         AQSBConnectionHealth *health = [AQSBConnectionHealth new];
         xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
             if (xpc_get_type(event) == XPC_TYPE_ERROR) {

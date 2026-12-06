@@ -440,6 +440,7 @@ final class AppleSourceGuardTests: XCTestCase {
         let used: Set<String> = [
             "GET /status", "GET /screen", "GET /orientation", "GET /foreground", "POST /stop", "POST /tap",
             "POST /swipe", "POST /type", "POST /button", "POST /orientation", "POST /siri", "POST /appSwitcher",
+            "POST /tree",
         ]
         // The spike's helpers stay in the runner's source; the Mac never asks for them
         // (`testTheSpikesHelperEndpointsAreNeverRequested`).
@@ -447,9 +448,11 @@ final class AppleSourceGuardTests: XCTestCase {
             "GET /ifaddrs", "GET /screenshot", "POST /launch", "GET /probe", "GET /host",
         ]
         XCTAssertEqual(routes, used.union(spikeHelpers))
-        // Only public XCTest reaches Siri and the App Switcher gesture.
+        // Only public XCTest reaches Siri, App Switcher, and UI tree snapshots (with password redaction).
         XCTAssertTrue(source.contains("siriService.activate(voiceRecognitionText:"))
         XCTAssertTrue(source.contains("thenDragTo: end, withVelocity: .slow, thenHoldForDuration:"))
+        XCTAssertTrue(source.contains("ref.app.snapshot()"))
+        XCTAssertTrue(source.contains(".secureTextField"))
     }
 
     /// The runner is never bound to anything but the tunnel: the wildcard

@@ -92,6 +92,28 @@ final class PhysicalControlLiveTests: XCTestCase {
         )
     }
 
+    /// Xcode 27.2 `test-without-building` installs the UI test runner without
+    /// pre-installing its `UITargetAppPath` (`com.devicehubpro.agent.host`)
+    /// until an `XCUIApplication().launch()` runs. Ensure the signed host app
+    /// from the runner build cache is installed via `DevicectlPhysicalClient`
+    /// before launching it.
+    private func ensureHostAppInstalled(
+        client: DevicectlPhysicalClient,
+        productType: String?
+    ) async throws {
+        let installed = try await client.apps().value.apps.contains { $0.bundleIdentifier == Self.host }
+        guard !installed else { return }
+        let folder = PhysicalControlRunnerBuilder.defaultCacheDirectory
+            .appendingPathComponent(PhysicalControlRunnerBuilder.folderName(productType: productType), isDirectory: true)
+        let hostApp = folder
+            .appendingPathComponent("dd/Build/Products/Debug-iphoneos/DeviceHubProAgentHost.app", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: hostApp.path) else {
+            return
+        }
+        log("control: devicectl device install app com.devicehubpro.agent.host on <test iPhone>")
+        _ = try await client.installApp(at: hostApp)
+    }
+
     func testControlOfTheTestIPhoneEndToEnd() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let team = environment["DHP_IOS_TEAM_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines), !team.isEmpty else {
@@ -150,6 +172,8 @@ final class PhysicalControlLiveTests: XCTestCase {
             print("control live: probed \(probed) other address(es) of the phone, none answered")
 
             // --- The host app in front (a public devicectl launch).
+            try await ensureHostAppInstalled(client: client, productType: connected.device.productType)
+            await session.invalidateCandidates(prioritizing: Self.host)
             log("control: devicectl device process launch com.devicehubpro.agent.host on <test iPhone>")
             try await client.launchForLiveTest(bundleID: Self.host)
             try await Task.sleep(for: .seconds(2))
@@ -240,6 +264,155 @@ final class PhysicalControlLiveTests: XCTestCase {
         if let failure { throw failure }
     }
 
+    /// Phase 4 live canary on the dedicated test iPhone: exercises `POST /tree`
+    /// (`session.uiTree`), `PhysicalControlUITreeParser` + `PhysicalAgentGeometry`
+    /// round-trip coordinate projection, `UIElementMatcher`, `session.typeAuto`
+    /// (single-RTT `POST /type` with `refs`), and multi-tap (`count: 2`), strictly
+    /// on Device Hub Pro's own host app (`com.devicehubpro.agent.host`) and the
+    /// Home screen.
+    func testPhase4UITreeAndTypeAutoOnHostApp() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let team = environment["DHP_IOS_TEAM_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines), !team.isEmpty else {
+            throw XCTSkip("set DHP_IOS_TEAM_ID to the development team the runner is signed with")
+        }
+        if let path = environment["DHP_CONTROL_LOG"], !path.isEmpty { logURL = URL(fileURLWithPath: path) }
+        let connected = try await ApplePhysicalLiveTests.connectedTestIPhone()
+        let toolchain = await AppleToolchain.probe()
+        let client = connected.client
+        log("phase4: live check starts on <test iPhone>")
+
+        let session = try PhysicalControlSession.live(
+            client: client,
+            toolchain: toolchain,
+            team: { team }
+        )
+
+        var failure: Error?
+        do {
+            if let lock = try? await client.lockState().value {
+                print("phase4 live: lockState passcodeRequired=\(String(describing: lock.passcodeRequired)) unlockedSinceBoot=\(String(describing: lock.unlockedSinceBoot))")
+            }
+            do {
+                try await session.start()
+            } catch {
+                let tail = await session.lastLaunchOutputTail()
+                if !tail.isEmpty {
+                    print("phase4 live: runner launch output tail:\n\(tail)")
+                }
+                throw error
+            }
+            try await ensureHostAppInstalled(client: client, productType: connected.device.productType)
+            log("phase4: devicectl device process launch com.devicehubpro.agent.host on <test iPhone>")
+            try await client.launchForLiveTest(bundleID: Self.host)
+            await session.invalidateCandidates(prioritizing: Self.host)
+            try await Task.sleep(for: .seconds(2))
+
+            // 1. Inspect UI tree via POST /tree and project into upright pixels.
+            log("phase4: POST /tree on host app")
+            let tree = try await session.uiTree(maxDepth: 25, maxNodes: 500, includeAlerts: true, timeout: .seconds(15))
+            XCTAssertEqual(tree.ref, Self.host, "POST /tree resolved the host app")
+            XCTAssertGreaterThan(tree.totalVisited, 0)
+            XCTAssertGreaterThan(tree.rootWidth, 0)
+            XCTAssertGreaterThan(tree.rootHeight, 0)
+
+            let scale = (tree.scale.isFinite && tree.scale > 0) ? tree.scale : 1.0
+            let geometry = PhysicalAgentGeometry(
+                displayWidth: Int((tree.rootWidth * scale).rounded()),
+                displayHeight: Int((tree.rootHeight * scale).rounded()),
+                viewKind: .screenshots,
+                stagePose: tree.orientation.flatMap(PhysicalControlOrientation.init(rawValue:)),
+                interfaceIsLandscape: tree.rootWidth > tree.rootHeight,
+                portraitPoints: CGSize(
+                    width: min(tree.rootWidth, tree.rootHeight),
+                    height: max(tree.rootWidth, tree.rootHeight)
+                )
+            )
+            let snapshot = PhysicalControlUITreeParser.toSnapshot(tree, geometry: geometry)
+            print("phase4 live: uiTree ref=\(tree.ref ?? "nil") visited=\(tree.totalVisited) elapsed=\(tree.elapsedMs)ms display=\(snapshot.displayWidth)x\(snapshot.displayHeight)")
+
+            let fieldMatches = UIElementMatcher.findMatches(
+                in: snapshot,
+                selector: try UIElementSelector(id: "field", role: "text_field", exact: true),
+                deduplicateAncestors: true
+            )
+            let fieldNode = try XCTUnwrap(fieldMatches.first?.node, "host app 'field' text_field must be present in POST /tree")
+            let fieldBounds = try XCTUnwrap(fieldNode.bounds?.clipped(displayWidth: snapshot.displayWidth, displayHeight: snapshot.displayHeight))
+            let tapCountMatches = UIElementMatcher.findMatches(
+                in: snapshot,
+                selector: try UIElementSelector(id: "tapCount", exact: true)
+            )
+            let tapCountBefore = try XCTUnwrap(tapCountMatches.first?.node, "host app 'tapCount' element must be present in POST /tree")
+            let initialCountText = tapCountBefore.text ?? tapCountBefore.label ?? ""
+
+            // 2. Round-trip stage pixels -> runner points and focus 'field', then typeAuto.
+            let fieldRunnerPoint = try XCTUnwrap(
+                geometry.stageToRunnerPoints(
+                    CGPoint(x: fieldBounds.center.x, y: fieldBounds.center.y),
+                    rootPointsSize: tree.rootPointsSize
+                )
+            )
+            log("phase4: tap host app 'field' and typeAuto")
+            try await session.tap(fieldRunnerPoint, hold: 0, count: 1)
+            try await Task.sleep(for: .milliseconds(1200))
+            try await session.typeAuto("dhp4")
+            try await Task.sleep(for: .milliseconds(600))
+
+            let afterTypeTree = try await session.uiTree(maxDepth: 25, maxNodes: 500, includeAlerts: false, timeout: .seconds(15))
+            let afterTypeSnapshot = PhysicalControlUITreeParser.toSnapshot(afterTypeTree, geometry: geometry)
+            let afterTypeField = try XCTUnwrap(
+                UIElementMatcher.findMatches(
+                    in: afterTypeSnapshot,
+                    selector: try UIElementSelector(id: "field", role: "text_field", exact: true),
+                    deduplicateAncestors: true
+                ).first?.node
+            )
+            XCTAssertEqual(afterTypeField.value, "dhp4", "typeAuto typed into the focused host app field and POST /tree observed the new value")
+
+            // 3. Delete one character via typeAuto.
+            try await session.typeAuto("\u{8}")
+            try await Task.sleep(for: .milliseconds(600))
+            let afterDeleteTree = try await session.uiTree(maxDepth: 25, maxNodes: 500, includeAlerts: false, timeout: .seconds(15))
+            let afterDeleteSnapshot = PhysicalControlUITreeParser.toSnapshot(afterDeleteTree, geometry: geometry)
+            let afterDeleteField = try XCTUnwrap(
+                UIElementMatcher.findMatches(
+                    in: afterDeleteSnapshot,
+                    selector: try UIElementSelector(id: "field", role: "text_field", exact: true),
+                    deduplicateAncestors: true
+                ).first?.node
+            )
+            XCTAssertEqual(afterDeleteField.value, "dhp", "typeAuto delete removed one character")
+
+            // 4. Double-tap on empty host area above the keyboard (count: 2).
+            log("phase4: double-tap host app empty area")
+            let emptyPoint = CGPoint(x: tree.rootWidth * 0.5, y: 120)
+            try await session.tap(emptyPoint, hold: 0, count: 2)
+            try await Task.sleep(for: .milliseconds(700))
+            let afterDoubleTapTree = try await session.uiTree(maxDepth: 25, maxNodes: 500, includeAlerts: false, timeout: .seconds(15))
+            let afterDoubleTapSnapshot = PhysicalControlUITreeParser.toSnapshot(afterDoubleTapTree, geometry: geometry)
+            let tapCountAfter = try XCTUnwrap(
+                UIElementMatcher.findMatches(
+                    in: afterDoubleTapSnapshot,
+                    selector: try UIElementSelector(id: "tapCount", exact: true)
+                ).first?.node
+            )
+            let finalCountText = tapCountAfter.text ?? tapCountAfter.label ?? ""
+            XCTAssertNotEqual(initialCountText, finalCountText, "double-tap on empty host area updated tapCount (\(initialCountText) -> \(finalCountText))")
+            print("phase4 live: verified POST /tree, typeAuto ('dhp4' -> 'dhp'), and double-tap (\(initialCountText) -> \(finalCountText))")
+        } catch {
+            failure = error
+        }
+
+        // Put the phone back, whatever happened.
+        log("phase4: restore: portrait, Home, stop the runner")
+        _ = try? await session.setOrientation(.portrait)
+        try? await Task.sleep(for: .milliseconds(1000))
+        try? await session.press(.home)
+        try? await Task.sleep(for: .milliseconds(800))
+        await session.stop()
+        log("phase4: live check ends (runner stopped)")
+        if let failure { throw failure }
+    }
+
     // MARK: Tap latency
 
     private struct LatencySamples {
@@ -294,7 +467,18 @@ final class PhysicalControlLiveTests: XCTestCase {
 
         var failure: Error?
         do {
-            try await session.start()
+            if let lock = try? await client.lockState().value {
+                print("phase4 live: lockState passcodeRequired=\(String(describing: lock.passcodeRequired)) unlockedSinceBoot=\(String(describing: lock.unlockedSinceBoot))")
+            }
+            do {
+                try await session.start()
+            } catch {
+                let tail = await session.lastLaunchOutputTail()
+                if !tail.isEmpty {
+                    print("phase4 live: runner launch output tail:\n\(tail)")
+                }
+                throw error
+            }
             let endpoint = try XCTUnwrap(box.endpoint)
             let token = endpoint.token.value
             log("latency: devicectl device process launch com.devicehubpro.agent.host on <test iPhone>")

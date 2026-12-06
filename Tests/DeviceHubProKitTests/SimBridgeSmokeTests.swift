@@ -219,6 +219,57 @@ final class SimBridgeSmokeTests: XCTestCase {
         XCTAssertEqual(recorder.callbacksOnMain, 0, "screen callbacks run on the bridge's queue")
     }
 
+    func testAccessibilityBridgeReadsSettingsTreeWithoutLoadingSimulatorKit() async throws {
+        try requireLive()
+        guard !SimulatorAccessibility.isDisabled() else {
+            throw XCTSkip("DHP_DISABLE_SIMULATOR_ACCESSIBILITY=1 is set")
+        }
+        let simulator = try LiveSimulator.provide()
+        addTeardownBlock { simulator.cleanUp() }
+        if simulator.createdHere {
+            try simulator.boot()
+        }
+        try simulator.simctl(["launch", simulator.udid, "com.apple.Preferences"])
+        try await Task.sleep(for: .seconds(2))
+
+        let bridge = LiveSimulatorBridge()
+        let before = LiveSimulatorBridge.diagnostics
+        let screen = try await onSession { try bridge.makeScreen(for: simulator.address) }
+        let props = try await onSession { try screen.currentProperties() }
+        let rotation = SimulatorFrameRotation(uiOrientation: props.uiOrientation)
+        let displayed = rotation.displaySize(nativeWidth: props.pixelWidth, nativeHeight: props.pixelHeight)
+        let geometry = SimulatorDirectInput.Geometry(
+            displayWidth: displayed.width,
+            displayHeight: displayed.height,
+            rotation: rotation
+        )
+
+        let reader = SimulatorAccessibilityReader(bridge: bridge)
+        let snapshot = try await reader.readUITree(
+            address: simulator.address,
+            geometry: geometry,
+            scale: nil,
+            maxDepth: 25,
+            maxTraversalNodes: 400,
+            elementTimeout: 5.0,
+            queryTimeout: 12.0
+        )
+
+        print("SimBridgeSmokeTests(--ax): roots=\(snapshot.roots.count) visited=\(snapshot.totalVisited) truncated=\(snapshot.truncated) elapsedMs=\(snapshot.elapsedMs)")
+        let formatted = UIElementTreeFormatter.format(
+            snapshot: snapshot, format: .flat, interactiveOnly: true, query: nil, maxDepth: 25, maxNodes: 10, includeBounds: true
+        )
+        for node in formatted.nodes {
+            print("  ax node: role=\(node.role) label=\(node.label ?? "-") text=\(node.text ?? "-") id=\(node.identifier ?? "-") bounds=\(node.bounds.map { "\($0.x),\($0.y) \($0.width)x\($0.height)" } ?? "nil")")
+        }
+
+        XCTAssertGreaterThan(snapshot.totalVisited, 0, "Settings accessibility tree should have nodes")
+        XCTAssertFalse(snapshot.roots.isEmpty)
+        let after = LiveSimulatorBridge.diagnostics
+        XCTAssertEqual(after.exceptions, before.exceptions, "no NSExceptions during AX read")
+        XCTAssertFalse(after.simulatorKitLoaded, "Accessibility read must never load SimulatorKit")
+    }
+
     func testAnUnknownUDIDIsDeviceNotFound() async throws {
         try requireLive()
         let set = FileManager.default.temporaryDirectory

@@ -13,6 +13,7 @@
   <a href="https://github.com/gitemre/device-hub-pro/releases/latest"><b>Download</b></a> ·
   <a href="https://gitemre.github.io/device-hub-pro/">Website</a> ·
   <a href="docs/features.md">Features</a> ·
+  <a href="docs/ai-agents.md">AI Agents (MCP &amp; CLI)</a> ·
   <a href="docs/troubleshooting.md">Help</a>
 </p>
 
@@ -48,6 +49,7 @@
 - 🎛️ **Change device settings:** dark mode, text size, network, battery, location, language…
 - 📸 **Capture:** screenshots, screen recordings, logs, crash reports
 - 📦 **Manage apps:** drag and drop to install, launch, clear data, open deep links
+- 🤖 **Built-in AI Agents (MCP & CLI):** connect Claude Code, Cursor, Codex, Qwen Code, Antigravity, or Gemini CLI over local stdio MCP (`dhp mcp`) or the `dhp` CLI to inspect UI trees, tap elements, type, take screenshots, read logs/crashes, and drive Android & iOS devices ([guide](docs/ai-agents.md))
 - 🧰 **No Android Studio needed:** the app installs Google's tools for you
 
 ## Install
@@ -70,6 +72,6 @@
 
 ## More
 
-[Website](https://gitemre.github.io/device-hub-pro/) · [Features](docs/features.md) · [Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Website](https://gitemre.github.io/device-hub-pro/) · [Features](docs/features.md) · [AI Agents (MCP & CLI)](docs/ai-agents.md) · [Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 MIT License · © 2026 Emre Özturk and contributors

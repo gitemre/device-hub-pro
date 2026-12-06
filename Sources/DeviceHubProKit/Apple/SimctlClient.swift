@@ -398,6 +398,7 @@ public final class SimctlClient: Sendable {
 
     public func appInfo(udid: String, bundleIdentifier: String) async throws -> SimulatorApp {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         let output = try await checked(["appinfo", udid, bundleIdentifier])
         return try SimctlParsing.app(fromAppInfo: output.standardOutputText)
     }
@@ -416,6 +417,7 @@ public final class SimctlClient: Sendable {
         container: AppContainer
     ) async throws -> String {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         let output = try await checked(["get_app_container", udid, bundleIdentifier, container.rawValue])
         let path = output.standardOutputText.trimmingCharacters(in: .whitespacesAndNewlines)
         // An app with no data container (a system app that never wrote one)
@@ -434,6 +436,7 @@ public final class SimctlClient: Sendable {
     /// `groups` and picked from here.
     public func groupContainers(udid: String, bundleIdentifier: String) async throws -> [SimulatorGroupContainer] {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         let output = try await checked(["get_app_container", udid, bundleIdentifier, "groups"])
         return SimctlParsing.groupContainers(from: output.standardOutputText)
     }
@@ -444,6 +447,7 @@ public final class SimctlClient: Sendable {
     @discardableResult
     public func launch(udid: String, bundleIdentifier: String, terminateRunning: Bool = false) async throws -> Int {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         var arguments = ["launch"]
         if terminateRunning {
             arguments.append("--terminate-running-process")
@@ -466,6 +470,7 @@ public final class SimctlClient: Sendable {
         options: SimulatorLaunchOptions
     ) async throws -> Int {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         for variable in options.environment {
             if let problem = SimulatorLaunchOptions.validate(key: variable.key, value: variable.value) { throw problem }
         }
@@ -485,6 +490,7 @@ public final class SimctlClient: Sendable {
     /// `SimctlFailure.Kind.notFound`.
     public func terminate(udid: String, bundleIdentifier: String) async throws {
         try Self.validateUDID(udid)
+        try Self.validateBundleIdentifier(bundleIdentifier)
         try await checked(["terminate", udid, bundleIdentifier])
     }
 
@@ -780,6 +786,125 @@ public final class SimctlClient: Sendable {
             }
             return result
         }
+    }
+
+    /// Bounded one-shot unified log query for a booted simulator
+    /// (`simctl spawn <UDID> log show --last <N>s --style ndjson ...`).
+    ///
+    /// Streams line-by-line into a bounded ring buffer holding at most `limit`
+    /// newest entries so verbose simulator logs never buffer hundreds of
+    /// megabytes in memory.
+    public func logShow(
+        udid: String,
+        lastSeconds: Int = 15,
+        includeInfo: Bool = true,
+        includeDebug: Bool = false,
+        predicate: String? = nil,
+        limit: Int = 200,
+        timeout: Duration = .seconds(20)
+    ) async throws -> (entries: [SimulatorLogEntry], truncated: Bool) {
+        try Self.validateUDID(udid)
+        let clampedSeconds = max(1, min(lastSeconds, 300))
+        let clampedLimit = max(1, min(limit, 2000))
+
+        var arguments = [
+            "spawn", udid, "log", "show",
+            "--last", "\(clampedSeconds)s",
+            "--style", "ndjson",
+        ]
+        if includeInfo { arguments.append("--info") }
+        if includeDebug { arguments.append("--debug") }
+
+        var freeText: Set<Int> = []
+        if let predicate, !predicate.isEmpty {
+            freeText.insert(arguments.count + 1)
+            arguments += ["--predicate", predicate]
+        }
+
+        let argv = try commandLine(arguments, freeText: freeText)
+        let collector = BoundedSimulatorLogCollector(limit: clampedLimit)
+
+        let exitCode = try await withThrowingTaskGroup(of: Int32.self) { group in
+            group.addTask {
+                try await ProcessRunner.stream(
+                    executable: self.simctlURL,
+                    arguments: argv,
+                    environment: self.environment,
+                    onLine: { line in
+                        collector.consume(line)
+                    }
+                )
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw ProcessRunnerError.timedOut(command: "simctl log show", seconds: timeout)
+            }
+            defer { group.cancelAll() }
+            guard let status = try await group.next() else {
+                throw ProcessRunnerError.timedOut(command: "simctl log show", seconds: timeout)
+            }
+            return status
+        }
+
+        let snapshot = collector.snapshot()
+        guard exitCode == 0 else {
+            let detail = snapshot.stderrLines.joined(separator: "\n")
+            throw SimctlErrors.failure(
+                arguments: argv,
+                exitCode: exitCode,
+                standardError: detail.isEmpty ? "simctl spawn log show exited \(exitCode)" : detail
+            )
+        }
+        return (snapshot.entries, snapshot.truncated)
+    }
+}
+
+/// Bounded ring collector for `SimctlClient.logShow`.
+private final class BoundedSimulatorLogCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var entries: [SimulatorLogEntry] = []
+    private var droppedCount = 0
+    private var stderrLines: [String] = []
+    private var nextID: UInt64 = 1
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func consume(_ line: String) {
+        switch SimulatorLogParsing.parse(line) {
+        case .entry(var entry):
+            lock.lock()
+            entry.id = nextID
+            nextID &+= 1
+            entries.append(entry)
+            if entries.count > limit * 2 {
+                let overflow = entries.count - limit
+                entries.removeFirst(overflow)
+                droppedCount += overflow
+            }
+            lock.unlock()
+        case .finished:
+            break
+        case .ignored:
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.contains("getpwuid_r") else { return }
+            lock.lock()
+            if stderrLines.count < 20 {
+                stderrLines.append(trimmed)
+            }
+            lock.unlock()
+        }
+    }
+
+    func snapshot() -> (entries: [SimulatorLogEntry], truncated: Bool, stderrLines: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        if entries.count > limit {
+            return (Array(entries.suffix(limit)), true, stderrLines)
+        }
+        return (entries, droppedCount > 0, stderrLines)
     }
 }
 

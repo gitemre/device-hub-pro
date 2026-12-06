@@ -86,10 +86,16 @@ public protocol PhysicalControlling: Sendable {
     /// The phone's portrait size in points, once the runner answered
     /// `/screen`.
     func portraitSize() async -> CGSize?
+    /// Full screen info (`portraitSize` and pixel `scale`), once `/screen` answered.
+    func screenInfo() async -> PhysicalControlScreen?
 
     func tap(_ point: CGPoint) async throws
+    func tap(_ point: CGPoint, hold: TimeInterval, count: Int) async throws
     func swipe(from: CGPoint, to: CGPoint, duration: TimeInterval) async throws
     func type(_ text: String, bundleID: String) async throws
+    /// Types into the current foreground app (falling back to SpringBoard when
+    /// SpringBoard owns the keyboard, e.g. Spotlight or system alerts).
+    func typeAuto(_ text: String) async throws
     func press(_ button: PhysicalControlButton) async throws
     func setOrientation(_ orientation: PhysicalControlOrientation) async throws -> PhysicalControlOrientation
     func orientation() async throws -> PhysicalControlOrientation
@@ -104,6 +110,43 @@ public protocol PhysicalControlling: Sendable {
     /// The app that owns the keyboard: the first of the session's candidate
     /// bundle identifiers that is in the foreground; nil when none is.
     func foregroundApp() async throws -> String?
+    /// Snapshots the accessibility tree of the foreground app via public
+    /// `XCUIElement.snapshot()` (`POST /tree`).
+    func uiTree(
+        maxDepth: Int,
+        maxNodes: Int,
+        includeAlerts: Bool,
+        timeout: Duration
+    ) async throws -> PhysicalControlUITreeResponse
+    /// Clears cached candidate bundle IDs (e.g. after `install_app` or `launch_app`),
+    /// optionally prioritizing `bundleID` at the front of the list.
+    func invalidateCandidates(prioritizing bundleID: String?) async
+}
+
+public extension PhysicalControlling {
+    func screenInfo() async -> PhysicalControlScreen? { nil }
+
+    func tap(_ point: CGPoint, hold: TimeInterval, count: Int) async throws {
+        try await tap(point)
+    }
+
+    func typeAuto(_ text: String) async throws {
+        guard let bundleID = try await foregroundApp() else {
+            throw PhysicalControlError.noForegroundApp
+        }
+        try await type(text, bundleID: bundleID)
+    }
+
+    func uiTree(
+        maxDepth: Int,
+        maxNodes: Int,
+        includeAlerts: Bool,
+        timeout: Duration
+    ) async throws -> PhysicalControlUITreeResponse {
+        throw PhysicalControlError.unsupported("UI tree inspection is not supported by this control session.")
+    }
+
+    func invalidateCandidates(prioritizing bundleID: String?) async {}
 }
 
 /// The control of one physical iPhone through the public-XCTest runner of
@@ -139,6 +182,10 @@ public actor PhysicalControlSession: PhysicalControlling {
         /// How often an idle session checks that the runner is still there;
         /// nil for never (tests drive `checkHealth()`).
         public var healthInterval: Duration? = .seconds(5)
+        /// How long the runner may sit idle before `checkHealth()` sends a lightweight
+        /// `GET /status` keep-alive (prevents the runner's 90s idle watchdog from
+        /// exiting during long sessions); nil disables keep-alive pings.
+        public var keepAliveInterval: Duration? = .seconds(30)
         public var actionTimeout: Duration = .seconds(20)
         public var typeTimeoutPerCharacter: Duration = .milliseconds(150)
         public var stopGrace: Duration = .seconds(3)
@@ -189,11 +236,17 @@ public actor PhysicalControlSession: PhysicalControlling {
     private var isRelaunching = false
     private var stopRequested = false
     private var secrets: [String] = []
+    private var lastRedactedLaunchTail: String = ""
+
+    public func lastLaunchOutputTail() -> String { lastRedactedLaunchTail }
     private var candidateCache: (ids: [String], at: ContinuousClock.Instant)?
     private var missRefreshTask: Task<Void, Never>?
     private var lastMissRefresh: ContinuousClock.Instant?
     private var revision: UInt64 = 0
     private var lastTiming: PhysicalControlActionTiming?
+    private var lastTrafficAt: ContinuousClock.Instant = .now
+    private var prioritizedBundleID: String?
+    private var candidateGeneration: UInt64 = 0
     private static let signposter = OSSignposter(subsystem: "com.devicehubpro", category: "PhysicalControl")
 
     /// The child, readable from any thread for the quit's synchronous stop.
@@ -240,6 +293,8 @@ public actor PhysicalControlSession: PhysicalControlling {
     }
 
     public func portraitSize() -> CGSize? { screen?.portraitSize }
+
+    public func screenInfo() -> PhysicalControlScreen? { screen }
 
     private func publish() {
         revision &+= 1
@@ -311,7 +366,7 @@ public actor PhysicalControlSession: PhysicalControlling {
     private func classify(_ error: Error) -> PhysicalControlError {
         if let error = error as? PhysicalControlError { return error }
         if error is CancellationError { return .stopped }
-        return .launchFailed((error as NSError).localizedDescription)
+        return .launchFailed(redacted((error as NSError).localizedDescription))
     }
 
     /// Starts the child and waits until it answers `/status` and `/screen`.
@@ -341,13 +396,16 @@ public actor PhysicalControlSession: PhysicalControlling {
         while true {
             try throwIfStopped()
             if !process.isRunning {
-                throw PhysicalControlError.runnerExited(redacted(process.outputTail))
+                let tail = redacted(process.outputTail)
+                lastRedactedLaunchTail = tail
+                throw PhysicalControlError.runnerExited(tail)
             }
             if let answer = try? await transport.send(.status, timeout: .seconds(2)) {
                 if answer.status == 401 { throw PhysicalControlError.unauthorized }
                 if answer.status == 200 { break }
             }
             if ContinuousClock.now >= deadline {
+                lastRedactedLaunchTail = redacted(process.outputTail)
                 throw PhysicalControlError.startTimedOut(seconds: Int(limit.components.seconds))
             }
             try await Task.sleep(for: timing.pollInterval)
@@ -358,6 +416,7 @@ public actor PhysicalControlSession: PhysicalControlling {
             throw PhysicalControlError.badResponse("the screen size is missing")
         }
         screen = info
+        lastTrafficAt = .now
         if let value = try? await transport.send(.orientation, timeout: .seconds(5)), value.status == 200,
            let name = value.object?["value"] as? String {
             lastOrientation = PhysicalControlOrientation(rawValue: name) ?? .unknown
@@ -433,11 +492,23 @@ public actor PhysicalControlSession: PhysicalControlling {
     }
 
     /// Looks at the child: when the runner died while ready, starts it again
-    /// once; a second death fails the session.
+    /// once; a second death fails the session. While idle past `keepAliveInterval`,
+    /// sends a lightweight `GET /status` so the runner's idle watchdog does not
+    /// expire an active session.
     func checkHealth() async {
         guard case .ready = state, !isRelaunching else { return }
         let alive = processBox.withLock { $0?.isRunning ?? false }
-        if !alive { _ = await runnerDied() }
+        if !alive {
+            _ = await runnerDied()
+            return
+        }
+        guard let keepAlive = timing.keepAliveInterval,
+              pending == 0,
+              lastTrafficAt.duration(to: .now) >= keepAlive,
+              let transport else { return }
+        if let answer = try? await transport.send(.status, timeout: .seconds(3)), answer.status == 200 {
+            lastTrafficAt = .now
+        }
     }
 
     /// The runner is gone: the one relaunch, else the session fails. True
@@ -503,11 +574,20 @@ public actor PhysicalControlSession: PhysicalControlling {
         let answer: PhysicalControlResponse
         do {
             answer = try await transport.send(request, timeout: timeout ?? timing.actionTimeout)
+        } catch PhysicalControlError.requestTimedOut {
+            // A slow request (such as a large `/tree` snapshot) must not kill a
+            // live runner session; only tear down if the child process actually exited.
+            let alive = processBox.withLock { $0?.isRunning ?? false }
+            if alive {
+                throw PhysicalControlError.requestTimedOut
+            }
+            throw await connectionLost(.requestTimedOut)
         } catch let error as PhysicalControlError {
             throw await connectionLost(error)
         } catch is CancellationError {
             throw PhysicalControlError.stopped
         }
+        lastTrafficAt = .now
         switch answer.status {
         case 200..<300:
             return answer
@@ -517,6 +597,8 @@ public actor PhysicalControlSession: PhysicalControlling {
             throw PhysicalControlError.unauthorized
         case 409 where request.path == "/type":
             throw PhysicalControlError.keyboardNotShowing
+        case 404 where request.path == "/tree":
+            throw PhysicalControlError.unsupported("The input runner does not support UI tree inspection.")
         case _ where request.path == "/siri" && [404, 500, 501].contains(answer.status):
             // An older runner has no /siri, and a phone without Siri fails
             // the XCTest call: neither ends the session.
@@ -548,16 +630,40 @@ public actor PhysicalControlSession: PhysicalControlling {
     }
 
     private func loadCandidates() async -> [String] {
+        let gen = candidateGeneration
+        let fetched = await candidates()
         var seen = Set<String>()
         var ids: [String] = []
-        for id in await candidates() {
+        if let priority = prioritizedBundleID,
+           !priority.isEmpty,
+           priority != Self.springboard,
+           !Self.excludedBundlePrefixes.contains(where: { priority.hasPrefix($0) }),
+           !Self.excludedBundleIDs.contains(priority),
+           seen.insert(priority).inserted {
+            ids.append(priority)
+        }
+        for id in fetched {
             guard !id.isEmpty, id != Self.springboard, seen.insert(id).inserted else { continue }
             if Self.excludedBundlePrefixes.contains(where: { id.hasPrefix($0) }) || Self.excludedBundleIDs.contains(id) { continue }
             ids.append(id)
             if ids.count == Self.maximumCandidates { break }
         }
-        candidateCache = (ids, .now)
+        if gen == candidateGeneration {
+            candidateCache = (ids, .now)
+        }
         return ids
+    }
+
+    public func invalidateCandidates(prioritizing bundleID: String? = nil) async {
+        candidateGeneration &+= 1
+        if let bundleID, !bundleID.isEmpty,
+           bundleID != Self.springboard,
+           !Self.excludedBundlePrefixes.contains(where: { bundleID.hasPrefix($0) }),
+           !Self.excludedBundleIDs.contains(bundleID) {
+            prioritizedBundleID = bundleID
+        }
+        candidateCache = nil
+        lastMissRefresh = nil
     }
 
     /// Learns from a tap's or swipe's answer: an app reference moves to the front of the
@@ -595,11 +701,13 @@ public actor PhysicalControlSession: PhysicalControlling {
             !Self.excludedBundlePrefixes.contains { id.hasPrefix($0) } && !Self.excludedBundleIDs.contains(id)
         }
         guard !usable.isEmpty else { return [] }
-        let answer = try await call(.foreground(ids: usable), timeout: .seconds(5))
-        guard let list = answer.object?["foreground"] as? [String] else {
-            throw PhysicalControlError.badResponse("the foreground list is missing")
+        return try await perform { [self] in
+            let answer = try await call(.foreground(ids: usable), timeout: .seconds(5))
+            guard let list = answer.object?["foreground"] as? [String] else {
+                throw PhysicalControlError.badResponse("the foreground list is missing")
+            }
+            return list
         }
-        return list
     }
 
     /// The last tap's or swipe's timing.
@@ -637,7 +745,15 @@ public actor PhysicalControlSession: PhysicalControlling {
     }
 
     public func tap(_ point: CGPoint) async throws {
-        try await timed(.tap) { refs in .tap(x: Double(point.x), y: Double(point.y), ref: nil, refs: refs) }
+        try await tap(point, hold: 0, count: 1)
+    }
+
+    public func tap(_ point: CGPoint, hold: TimeInterval, count: Int) async throws {
+        let clampedHold = max(0, min(5.0, hold))
+        let clampedCount = max(1, min(3, count))
+        try await timed(.tap) { refs in
+            .tap(x: Double(point.x), y: Double(point.y), ref: nil, refs: refs, hold: clampedHold, count: clampedCount)
+        }
     }
 
     public func swipe(from: CGPoint, to: CGPoint, duration: TimeInterval) async throws {
@@ -651,6 +767,34 @@ public actor PhysicalControlSession: PhysicalControlling {
         let limit = timing.actionTimeout + timing.typeTimeoutPerCharacter * text.count
         try await perform { [self] in
             _ = try await call(.type(text: text, bundleID: bundleID), timeout: limit)
+        }
+    }
+
+    public func typeAuto(_ text: String) async throws {
+        let limit = timing.actionTimeout + timing.typeTimeoutPerCharacter * text.count
+        try await perform { [self] in
+            let refs = await candidateIDs()
+            let answer = try await call(.type(text: text, refs: refs), timeout: limit)
+            await learn(fromReference: answer.object?["ref"] as? String, sent: refs)
+        }
+    }
+
+    public func uiTree(
+        maxDepth: Int = 50,
+        maxNodes: Int = 1500,
+        includeAlerts: Bool = true,
+        timeout: Duration = .seconds(15)
+    ) async throws -> PhysicalControlUITreeResponse {
+        let effectiveTimeout = max(.seconds(10), timeout)
+        return try await perform { [self] in
+            let refs = await candidateIDs()
+            let answer = try await call(
+                .tree(ref: nil, refs: refs, maxDepth: maxDepth, maxNodes: maxNodes, includeAlerts: includeAlerts),
+                timeout: effectiveTimeout
+            )
+            let parsed = try PhysicalControlUITreeParser.decode(data: answer.body)
+            await learn(fromReference: parsed.ref, sent: refs)
+            return parsed
         }
     }
 

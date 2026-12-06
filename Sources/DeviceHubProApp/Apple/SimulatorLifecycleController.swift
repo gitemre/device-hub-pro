@@ -657,10 +657,16 @@ final class SimulatorLifecycleController {
     }
 
     /// Follows a boot to ready in a wait that a Shut Down, a Restart, an
-    /// Erase, a Delete or a listing that shows the simulator off can cancel.
-    /// Nil when it was cancelled or the simulator went away meanwhile.
+    /// Erase, a Delete, caller cancellation, or a listing that shows the
+    /// simulator off can cancel. Nil when it was cancelled or the simulator
+    /// went away meanwhile.
     private func followBoot(_ udid: String, simctl: SimctlClient, startedHere: Bool) async -> Readiness? {
-        await startReadinessWait(udid, simctl: simctl, startedHere: startedHere).value
+        let wait = startReadinessWait(udid, simctl: simctl, startedHere: startedHere)
+        return await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
     }
 
     /// A simulator booted elsewhere: followed to ready in the background.

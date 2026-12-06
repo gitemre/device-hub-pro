@@ -7,6 +7,7 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import DeviceHubProKit
+import DeviceHubProMCP
 
 /// How emulator audio reaches the user.
 ///
@@ -139,6 +140,10 @@ final class AppModel {
     let settingsProfiles: SettingsProfileStore
     /// The saved pushes, deep links and launch options (Application Support).
     let libraries: SavedLibraries
+    /// The opt-in local Unix domain socket server for AI Agents (`dhp mcp` and
+    /// `dhp` CLI). Off by default: off means no socket is created.
+    let agentService: AgentService
+    @ObservationIgnored private var agentDispatcher: AgentToolDispatcher?
 
     /// Hooks every workspace shares, wired for the first one at init and for
     /// each later window's workspace as it is created: a push sent from any
@@ -281,6 +286,8 @@ final class AppModel {
         self.settingsProfiles = SettingsProfileStore(defaults: environment.defaults)
         let libraries = SavedLibraries(directory: environment.libraryDirectory)
         self.libraries = libraries
+        let agentService = AgentService(socketURL: environment.agentSocketURL, preferences: preferences)
+        self.agentService = agentService
         let services = AppServices(
             adbClient: environment.adbClient,
             launchOptions: environment.launch,
@@ -358,6 +365,23 @@ final class AppModel {
         pairing.refresh = { [weak self] in await self?.refreshAndroid() }
         wireAdbRecovery()
         androidSetup.onToolsAvailable = { [weak self] in await self?.adoptAndroidTools() }
+        let dispatcher = AgentToolDispatcher(model: self)
+        self.agentDispatcher = dispatcher
+        agentService.setToolHandler { [weak dispatcher] name, arguments in
+            guard let resolved = await MainActor.run(body: { dispatcher }) else {
+                return .error("Device Hub Pro is shutting down.")
+            }
+            return await resolved.dispatch(name: name, arguments: arguments)
+        }
+    }
+
+    /// Dispatches one Phase 1 MCP/CLI tool call directly (used by the socket
+    /// server and hermetic tests).
+    func dispatchAgentTool(name: String, arguments: [String: JSONValue] = [:]) async -> MCPCallToolResult {
+        guard let agentDispatcher else {
+            return .error("Device Hub Pro is not ready.")
+        }
+        return await agentDispatcher.dispatch(name: name, arguments: arguments)
     }
 
     /// The first wireless need (the Pair Nearby Device sheet's Android tile,
@@ -703,6 +727,8 @@ final class AppModel {
         if physicalInventory.isShowing {
             await physicalInventory.refreshNow()
         }
+        // Starts the local AI Agents Unix socket server when opted in (idempotent).
+        agentService.applyPreferences()
     }
 
     /// The Android half of `refresh()`: the hot-plug watcher, adb's
@@ -1286,6 +1312,42 @@ final class AppModel {
         case .stopped(let gracefully):
             deviceCenter.flash(gracefully ? "Stopped \(avd)" : "Stopped \(avd) (forced)")
         }
+    }
+
+    /// Cleanly stops an Android emulator on behalf of an AI agent without
+    /// writing error banners onto an unrelated UI window. Shares the exact
+    /// mirror teardown, conditions cleanup, and gRPC cache invalidation sequence
+    /// as `stopEmulator(avd:)`.
+    func stopEmulatorForAgent(avd: String, serialHint: String? = nil) async throws -> EmulatorStopResult {
+        guard let emulatorManager else {
+            throw EmulatorError.emulatorNotFound
+        }
+        let cardSerial = catalog.avdCards.first(where: { $0.name == avd })?.serial
+        let serial = serialHint ?? cardSerial
+        let owner = registry.owner(ofAvd: avd, serial: serial)
+        let effectiveSerial = serial ?? owner?.context.serial
+
+        boot.requestStop(avd)
+        owner?.stopMirror()
+        beginBusy()
+        defer { endBusy() }
+
+        let result: EmulatorStopResult
+        do {
+            await awaitConditionsCleanup()
+            result = try await boot.stop(avd: avd, serial: effectiveSerial, manager: emulatorManager)
+        } catch {
+            boot.withdrawStop(avd)
+            throw error
+        }
+
+        if let effectiveSerial {
+            grpcCache.invalidate(serial: effectiveSerial)
+            avdNamesBySerial[effectiveSerial] = nil
+            noteEmulatorExited(serial: effectiveSerial)
+        }
+        await refreshAndroid()
+        return result
     }
 
     /// Waits, bounded, for the put-backs every workspace's

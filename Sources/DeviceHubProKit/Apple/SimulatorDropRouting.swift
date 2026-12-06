@@ -123,9 +123,15 @@ public enum SimulatorAppArchive {
     /// Unzips `archive` into `folder` (which must exist and be empty) and
     /// returns the app inside it.
     public static func extract(_ archive: URL, into folder: URL, timeout: Duration = .seconds(120)) async throws -> URL {
+        let archiveURL = archive.standardizedFileURL
+        let folderURL = folder.standardizedFileURL
+        guard archiveURL.isFileURL, archiveURL.path.hasPrefix("/"), !archiveURL.path.hasPrefix("-"),
+              folderURL.isFileURL, folderURL.path.hasPrefix("/"), !folderURL.path.hasPrefix("-") else {
+            throw Failure.unreadable("Archive and destination must be absolute local file paths.")
+        }
         let result = try await ProcessRunner.run(
             executable: ditto,
-            arguments: ["-x", "-k", archive.path, folder.path],
+            arguments: ["-x", "-k", archiveURL.path, folderURL.path],
             timeout: timeout
         )
         guard result.exitCode == 0 else {

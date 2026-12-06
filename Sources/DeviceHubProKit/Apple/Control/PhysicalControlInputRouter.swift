@@ -260,6 +260,9 @@ public final class PhysicalControlInputRouter: @unchecked Sendable {
     /// Whether touches and buttons go through fast input now.
     public var isFastActive: Bool { state.withLock { $0.fast != nil && !$0.isStopped } }
 
+    /// Whether a user pointer drag/touch is currently active on the live canvas.
+    public var hasActiveTouch: Bool { state.withLock { $0.contact != nil && !$0.isStopped } }
+
     /// Queues `event` for the fast pump (a move replaces a waiting move).
     /// False when there is no fast path.
     @discardableResult

@@ -640,6 +640,126 @@ public final class SimulatorMirrorSession: MirrorSessionProtocol, SimulatorButto
         enqueue { _ in .stroke(stroke) }
     }
 
+    // MARK: - Flushed Async Input (Shared Channel)
+
+    /// Upright display geometry of the currently published live frame, if any.
+    public var publishedDisplayGeometry: SimulatorDirectInput.Geometry? {
+        state.withLock { state in
+            guard let published = state.published else { return nil }
+            return SimulatorDirectInput.Geometry(
+                displayWidth: published.width,
+                displayHeight: published.height,
+                rotation: published.rotation
+            )
+        }
+    }
+
+    /// Performs a flushed tap (or long press) on the session's shared input queue.
+    public func performTap(
+        displayX: Double,
+        displayY: Double,
+        displayWidth: Int,
+        displayHeight: Int,
+        rotation: SimulatorFrameRotation,
+        durationMs: Int = 0,
+        count: Int = 1
+    ) async throws {
+        try await runOnInputQueue { input in
+            try SimulatorDirectGestures.tap(
+                on: input,
+                displayX: displayX,
+                displayY: displayY,
+                displayWidth: displayWidth,
+                displayHeight: displayHeight,
+                rotation: rotation,
+                durationMs: durationMs,
+                count: count
+            )
+        }
+    }
+
+    /// Performs a flushed swipe on the session's shared input queue.
+    public func performSwipe(
+        fromX: Double,
+        fromY: Double,
+        toX: Double,
+        toY: Double,
+        displayWidth: Int,
+        displayHeight: Int,
+        rotation: SimulatorFrameRotation,
+        durationMs: Int = 300
+    ) async throws {
+        try await runOnInputQueue { input in
+            try SimulatorDirectGestures.swipe(
+                on: input,
+                fromX: fromX,
+                fromY: fromY,
+                toX: toX,
+                toY: toY,
+                displayWidth: displayWidth,
+                displayHeight: displayHeight,
+                rotation: rotation,
+                durationMs: durationMs
+            )
+        }
+    }
+
+    /// Performs flushed HID text typing on the session's shared input queue.
+    public func performTypeText(_ text: String, submit: Bool = false) async throws -> SimulatorDirectTypeResult {
+        try await runOnInputQueue { input in
+            let layout = self.keyboardLayout()
+            return try SimulatorDirectGestures.typeText(
+                on: input,
+                text: text,
+                layout: layout,
+                submit: submit
+            )
+        }
+    }
+
+    /// Performs a flushed hardware button press on the session's shared input queue.
+    public func performButton(
+        _ button: SimulatorHardwareButton,
+        hold: Duration = SimulatorHardwareActions.defaultPress,
+        count: Int = 1
+    ) async throws {
+        let holdSeconds = Double(hold.components.seconds) + Double(hold.components.attoseconds) / 1e18
+        try await runOnInputQueue { input in
+            try SimulatorDirectGestures.pressButton(
+                on: input,
+                button: button,
+                holdSeconds: holdSeconds,
+                count: count
+            )
+        }
+    }
+
+    /// Performs a flushed USB HID key press on the session's shared input queue.
+    public func performKey(usage: UInt32) async throws {
+        try await runOnInputQueue { input in
+            try SimulatorDirectGestures.pressKey(on: input, usage: usage)
+        }
+    }
+
+    private func runOnInputQueue<T: Sendable>(
+        _ body: @escaping @Sendable (any SimulatorInputBridging) throws -> T
+    ) async throws -> T {
+        guard let generation = currentGeneration() else {
+            throw SimulatorDirectInputError.sessionNotRunning
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            inputQueue.async { [weak self] in
+                guard let self,
+                      self.currentGeneration() == generation,
+                      let input = self.inputChannel(generation: generation) else {
+                    continuation.resume(throwing: SimulatorDirectInputError.sessionNotRunning)
+                    return
+                }
+                continuation.resume(with: Result { try body(input) })
+            }
+        }
+    }
+
     // MARK: - Hardware buttons
 
     /// The frame's side buttons reach the simulator as dtuhidd buttons, on

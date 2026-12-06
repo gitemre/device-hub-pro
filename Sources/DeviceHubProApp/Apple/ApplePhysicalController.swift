@@ -277,6 +277,32 @@ final class ApplePhysicalController {
         }
     }
 
+    /// Queries a fresh `devicectl device info lockState` reading for an enabled
+    /// physical device and updates the cached Info card's `lockState` so callers
+    /// (such as `get_device_info`) never serve a stale `"Unlocked"` after the
+    /// screen auto-locks. Falls back to the cached value if the device cannot
+    /// be queried or the call fails.
+    @discardableResult
+    func refreshLockState(udid: String) async -> String? {
+        let key = PhysicalDeviceOptIn.normalize(udid)
+        guard let client = await inventory.client(for: key) else {
+            return infos[key]?.lockState
+        }
+        let result = await Self.outcome { try await client.lockState().value }
+        guard let lock = result.value else {
+            return infos[key]?.lockState
+        }
+        guard let current = inventory.entry(udid: key), current.isEnabled else {
+            return nil
+        }
+        let label = lock.passcodeRequired == true ? "Locked" : "Unlocked"
+        if var existing = infos[key] {
+            existing.lockState = label
+            infos[key] = existing
+        }
+        return label
+    }
+
     // MARK: - Screenshot
 
     /// Takes a screenshot (`devicectl device capture screenshot`, to a

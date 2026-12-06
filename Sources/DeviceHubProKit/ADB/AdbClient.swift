@@ -344,6 +344,21 @@ public final class AdbClient: Sendable {
         try await logcatDump(serial: serial, timeArgument: time)
     }
 
+    /// One-shot dump of the Android `crash` log buffer (most recent `lines`).
+    public func logcatCrashDump(serial: String, lines: Int = 200) async throws -> String {
+        let clamped = max(1, min(lines, 2000))
+        let arguments = ["-s", serial, "logcat", "-b", "crash", "-d", "-v", "threadtime", "-t", "\(clamped)"]
+        let result = try await execute(arguments, timeout: Self.slowCommandTimeout)
+        guard result.exitCode == 0 else {
+            throw AdbError.commandFailed(
+                arguments: arguments,
+                exitCode: result.exitCode,
+                message: result.standardErrorText
+            )
+        }
+        return String(decoding: result.standardOutput, as: UTF8.self)
+    }
+
     private func logcatDump(serial: String, timeArgument: String) async throws -> String {
         let arguments = ["-s", serial, "logcat", "-d", "-v", "threadtime", "-t", timeArgument]
         let result = try await execute(arguments, timeout: Self.slowCommandTimeout)
@@ -354,7 +369,10 @@ public final class AdbClient: Sendable {
                 message: result.standardErrorText
             )
         }
-        return result.standardOutputText
+        // Android logcat routinely contains invalid UTF-8 bytes (truncated
+        // multi-byte sequences or native output); lossy decoding preserves all
+        // valid entries instead of returning an empty string.
+        return String(decoding: result.standardOutput, as: UTF8.self)
     }
 
     /// Sends a key event (e.g. 3 = Home, 4 = Back, 187 = Recents). With
@@ -456,8 +474,10 @@ public final class AdbClient: Sendable {
         return result.standardOutputText
     }
 
-    /// Install flags beyond the always-on `-r` (replace, keeping data).
+    /// Install flags.
     public struct InstallOptions: Sendable, Equatable {
+        /// `-r`: replace an existing app, keeping its data.
+        public var replaceExisting: Bool
         /// `-t`: accept test-only packages (`android:testOnly`), which is what
         /// Android Studio's Run produces — without it the device refuses them
         /// with `INSTALL_FAILED_TEST_ONLY`. Harmless for other APKs.
@@ -465,7 +485,12 @@ public final class AdbClient: Sendable {
         /// `-d`: accept a lower version code than the installed one.
         public var allowDowngrade: Bool
 
-        public init(allowTestPackages: Bool = true, allowDowngrade: Bool = false) {
+        public init(
+            replaceExisting: Bool = true,
+            allowTestPackages: Bool = true,
+            allowDowngrade: Bool = false
+        ) {
+            self.replaceExisting = replaceExisting
             self.allowTestPackages = allowTestPackages
             self.allowDowngrade = allowDowngrade
         }
@@ -482,10 +507,20 @@ public final class AdbClient: Sendable {
         options: InstallOptions = InstallOptions(),
         timeout: Duration = AdbClient.transferTimeout
     ) async throws {
-        let set = try await ApkInstallSet.resolve(apkURL, deviceSdk: {
+        let canonical = apkURL.standardizedFileURL
+        guard canonical.isFileURL, canonical.path.hasPrefix("/"), !canonical.path.hasPrefix("-") else {
+            throw AdbError.invalidInstallPackage("Install path must be an absolute local file path.")
+        }
+        let set = try await ApkInstallSet.resolve(canonical, deviceSdk: {
             try await self.sdkLevel(serial: serial)
         })
         defer { set.cleanUp() }
+        for apk in set.apks {
+            let path = apk.standardizedFileURL.path
+            guard path.hasPrefix("/"), !path.hasPrefix("-") else {
+                throw AdbError.invalidInstallPackage("Resolved APK path '\(apk.lastPathComponent)' is invalid.")
+            }
+        }
         let arguments = Self.installArguments(serial: serial, apks: set.apks, options: options)
         let result = try await execute(arguments, timeout: timeout)
         let output = result.standardOutputText
@@ -544,7 +579,10 @@ public final class AdbClient: Sendable {
         apks: [URL],
         options: InstallOptions
     ) -> [String] {
-        var arguments = ["-s", serial, apks.count > 1 ? "install-multiple" : "install", "-r"]
+        var arguments = ["-s", serial, apks.count > 1 ? "install-multiple" : "install"]
+        if options.replaceExisting {
+            arguments.append("-r")
+        }
         if options.allowTestPackages {
             arguments.append("-t")
         }
@@ -556,6 +594,7 @@ public final class AdbClient: Sendable {
 
     /// Launches `package` by firing its LAUNCHER intent via monkey.
     public func launchApp(serial: String, package: String) async throws {
+        try Self.validatePackageName(package)
         // `--pct-syskeys 0` is required on images without a physical keyboard
         // (the ATD and 16 KB-page emulators): with the default 2 % syskey
         // share monkey deterministically aborts ("SYS_KEYS has no physical
@@ -581,6 +620,7 @@ public final class AdbClient: Sendable {
     /// Force-stops `package` (`am force-stop`). Deliberately unconfirmed in
     /// the UI.
     public func forceStop(serial: String, package: String) async throws {
+        try Self.validatePackageName(package)
         let arguments = ["-s", serial, "shell", "am", "force-stop", Self.shellQuoted(package)]
         let result = try await execute(arguments)
         let output = result.standardOutputText
@@ -599,6 +639,7 @@ public final class AdbClient: Sendable {
     /// Erases all of `package`'s on-device data (`pm clear`). `pm clear`
     /// reports failures on stdout with a zero exit code on some images.
     public func clearData(serial: String, package: String) async throws {
+        try Self.validatePackageName(package)
         let arguments = ["-s", serial, "shell", "pm", "clear", Self.shellQuoted(package)]
         let result = try await execute(arguments, timeout: Self.slowCommandTimeout)
         let output = result.standardOutputText
@@ -623,6 +664,7 @@ public final class AdbClient: Sendable {
 
     /// Opens the device's Application Info screen for `package`.
     public func openAppInfo(serial: String, package: String) async throws {
+        try Self.validatePackageName(package)
         let arguments = [
             "-s", serial, "shell", "am", "start",
             "-a", "android.settings.APPLICATION_DETAILS_SETTINGS",
@@ -653,6 +695,7 @@ public final class AdbClient: Sendable {
 
     /// Uninstalls `package` from the device.
     public func uninstallApp(serial: String, package: String) async throws {
+        try Self.validatePackageName(package)
         let arguments = ["-s", serial, "uninstall", package]
         let result = try await execute(arguments, timeout: Self.slowCommandTimeout)
         let output = result.standardOutputText

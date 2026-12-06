@@ -152,7 +152,8 @@ final class AgentServer: @unchecked Sendable {
 
     private func process(_ c: NWConnection, _ buffer: Data) {
         var buf = buffer
-        if let req = Self.parse(&buf) {
+        switch Self.parse(&buf) {
+        case .request(let req):
             let keepAlive = req.headers["connection"]?.lowercased() != "close"
             authorizeAndDispatch(req) { resp in
                 self.send(c, resp, keepAlive: keepAlive) {
@@ -160,6 +161,11 @@ final class AgentServer: @unchecked Sendable {
                 }
             }
             return
+        case .invalid:
+            c.cancel()
+            return
+        case .incomplete:
+            break
         }
         if buf.count > 2_000_000 { c.cancel(); return }
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
@@ -182,31 +188,50 @@ final class AgentServer: @unchecked Sendable {
     }
 
     private func send(_ c: NWConnection, _ r: HTTPResponse, keepAlive: Bool, done: @escaping () -> Void) {
-        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 500: "Internal Server Error"][r.status] ?? "Status"
+        let reason = [
+            200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found",
+            409: "Conflict", 500: "Internal Server Error",
+        ][r.status] ?? "Status"
         var head = "HTTP/1.1 \(r.status) \(reason)\r\n"
         head += "Content-Type: \(r.contentType)\r\nContent-Length: \(r.body.count)\r\n"
         head += "Connection: \(keepAlive ? "keep-alive" : "close")\r\n\r\n"
         var out = Data(head.utf8)
         out.append(r.body)
-        c.send(content: out, completion: .contentProcessed { _ in done() })
+        c.send(content: out, completion: .contentProcessed { error in
+            if error != nil {
+                c.cancel()
+                return
+            }
+            done()
+        })
     }
 
-    /// Extracts one complete request from the front of `buf`, or nil.
-    static func parse(_ buf: inout Data) -> HTTPRequest? {
-        guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+    enum ParseResult {
+        case incomplete
+        case invalid
+        case request(HTTPRequest)
+    }
+
+    /// Extracts one complete request from the front of `buf`, or reports incomplete/invalid.
+    static func parse(_ buf: inout Data) -> ParseResult {
+        guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
         let headText = String(decoding: buf[buf.startIndex..<end.lowerBound], as: UTF8.self)
         var lines = headText.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().split(separator: " ")
-        guard requestLine.count >= 2 else { buf.removeAll(); return nil }
+        guard requestLine.count >= 2 else { buf.removeAll(); return .invalid }
         var headers: [String: String] = [:]
         for l in lines {
             if let i = l.firstIndex(of: ":") {
                 headers[l[..<i].lowercased()] = l[l.index(after: i)...].trimmingCharacters(in: .whitespaces)
             }
         }
-        let length = Int(headers["content-length"] ?? "0") ?? 0
+        let rawLength = headers["content-length"] ?? "0"
+        guard let length = Int(rawLength), length >= 0, length <= 2_000_000 else {
+            buf.removeAll()
+            return .invalid
+        }
         let bodyStart = end.upperBound
-        guard buf.distance(from: bodyStart, to: buf.endIndex) >= length else { return nil }
+        guard buf.distance(from: bodyStart, to: buf.endIndex) >= length else { return .incomplete }
         let body = Data(buf[bodyStart..<buf.index(bodyStart, offsetBy: length)])
         buf.removeSubrange(buf.startIndex..<buf.index(bodyStart, offsetBy: length))
         buf = Data(buf)  // re-base indices
@@ -220,6 +245,6 @@ final class AgentServer: @unchecked Sendable {
                 query[kv[0]] = kv.count > 1 ? (kv[1].removingPercentEncoding ?? kv[1]) : ""
             }
         }
-        return HTTPRequest(method: String(requestLine[0]), path: path, query: query, headers: headers, body: body)
+        return .request(HTTPRequest(method: String(requestLine[0]), path: path, query: query, headers: headers, body: body))
     }
 }

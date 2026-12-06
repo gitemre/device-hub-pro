@@ -575,6 +575,33 @@ final class DeviceWorkspace {
             )
             return try await resolver.resolve()
         }
+        physicalControl.nonInteractiveTeamResolver = { [weak self] in
+            guard let self else { throw PhysicalControlError.stopped }
+            let preferences = self.services.preferences
+            if let stored = preferences.validPhysicalControlTeamID, SigningTeamDetector.isTeamID(stored) {
+                return stored
+            }
+            let teams: [SigningTeam]
+            do {
+                teams = try SigningTeamDetector.teams(from: KeychainCodeSigningCertificateSource())
+            } catch {
+                throw PhysicalControlError.noTeam
+            }
+            switch teams.count {
+            case 0:
+                throw PhysicalControlError.noTeam
+            case 1:
+                preferences.setPhysicalControlTeamID(teams[0].id)
+                return teams[0].id
+            default:
+                throw PhysicalControlError.unsupported(
+                    "Multiple Apple Development signing teams (\(teams.count)) are available in Keychain and none is selected yet. Choose a signing team once in Device Hub Pro before running signed iPhone runner actions."
+                )
+            }
+        }
+        physicalControl.hasPendingTeamPicker = { [weak self] in
+            self?.window.teamPickerRequest != nil
+        }
         // The runner resolves its team when an action needs it, so it may
         // always take over from fast input.
         physicalControl.runnerMayTakeOver = { true }
