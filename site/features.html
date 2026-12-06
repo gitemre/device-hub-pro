@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>All features · Device Hub Pro for Android emulators, phones and iOS simulators</title>
-  <meta name="description" content="Everything Device Hub Pro does on a Mac: mirror and control Android emulators, phones, iOS simulators and iPhones; change dark mode, language, location, network and battery; capture, install apps, read logcat, fold foldables.">
+  <meta name="description" content="Everything Device Hub Pro does on a Mac: mirror and control Android emulators, phones, iOS simulators and iPhones; side-by-side Split View; built-in MCP server and CLI for AI coding agents; change dark mode, language, location, network and battery; capture, install apps, read logcat, fold foldables.">
   <link rel="canonical" href="https://gitemre.github.io/device-hub-pro/features.html">
   <link rel="icon" type="image/png" sizes="64x64" href="assets/icon-64.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -58,6 +58,7 @@
           <li><a href="#foldables">Foldables</a></li>
           <li><a href="#iphone">Physical iPhones</a></li>
           <li><a href="#many">Many devices at once</a></li>
+          <li><a href="#ai-agents">AI agents (MCP &amp; CLI)</a></li>
           <li><a href="#window">Window and shortcuts</a></li>
           <li><a href="#setup">Setup, updates and privacy</a></li>
         </ol>
@@ -199,9 +200,19 @@
           <li>A device that can't take the action is skipped, and the result says why.</li>
         </ul>
 
+        <h2 id="ai-agents">AI agents (MCP &amp; CLI)</h2>
+        <p>Off by default. Turn on the local MCP server in <span class="mono">Settings ▸ AI Agents</span> so coding agents can inspect and test apps on the same devices you already have open.</p>
+        <ul>
+          <li><strong>27 MCP tools and 5 built-in workflow prompts:</strong> list devices, capture screenshots, read live logs and crash reports, inspect accessibility UI trees, tap or wait for elements by label or identifier, send touch gestures and text, install/launch apps, open deep links and change Controls across Android emulators, Android phones, iOS simulators and physical iPhones.</li>
+          <li><strong>Zero-config Setup Prompt:</strong> copy the universal prompt from Settings and paste it into Claude Code, Cursor, Codex, Antigravity, Windsurf or any stdio MCP client so the agent wires itself up automatically.</li>
+          <li><strong>Bundled <span class="mono">dhp</span> CLI &amp; Agent Skill:</strong> install <span class="mono">dhp</span> into your <span class="mono">PATH</span> or add the reusable skill file straight from Settings for terminal workflows and scripting.</li>
+          <li><strong>Local and guarded:</strong> authenticated Unix domain socket with no cloud relay, separate read and control toggles per platform, automatic password/OTP redaction on UI trees, and a visible-window consent gate for physical iPhone control. <a href="https://github.com/gitemre/device-hub-pro/blob/main/docs/ai-agents.md">Setup and tool reference →</a></li>
+        </ul>
+
         <h2 id="window">Window and shortcuts</h2>
         <ul>
           <li><strong>The layout of Xcode's Device Hub:</strong> sidebar, toolbar, the device stage with its bar of buttons, and an inspector with Settings, Reports and Info.</li>
+          <li><strong>Split View</strong> (<kbd>⌥⌘S</kbd>): show two devices side by side in one main window with a resizable divider whose position is remembered across launches. Click either pane to focus it for the sidebar, inspector and toolbar while taps still reach the device.</li>
           <li><strong>Compact window</strong> with just the device, and Stay on Top for any window.</li>
           <li><strong>Tabs and windows:</strong> <kbd>⌘T</kbd> and <kbd>⇧⌘N</kbd>, or open a device in a new tab from its row.</li>
           <li><strong>The same key for the same job</strong> on Android and iOS: <kbd>⇧⌘H</kbd> Home, <kbd>⌘L</kbd> lock or power, <kbd>⌘←</kbd> <kbd>⌘→</kbd> rotate, <kbd>⌘↑</kbd> <kbd>⌘↓</kbd> volume, <kbd>⌃⌘Z</kbd> shake.</li>
