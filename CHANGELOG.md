@@ -6,6 +6,12 @@ All notable changes to Device Hub Pro are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-06
+
+### Fixed
+
+- Automatic adb server restarts now wait while port forwards are active, so tools like `flutter run` or external `scrcpy` don't lose their connection (#26, thanks @bayuly94).
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
