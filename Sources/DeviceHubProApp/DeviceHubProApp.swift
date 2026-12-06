@@ -76,6 +76,14 @@ private struct DeviceWorkspaceFocusKey: FocusedValueKey {
     typealias Value = DeviceWorkspace
 }
 
+/// The focused main window's split state, for the View menu's Split View
+/// toggle. The compact window publishes none, so the toggle is not offered
+/// while it is key (a split opened there would land in the hidden main
+/// window).
+private struct SplitViewFocusKey: FocusedValueKey {
+    typealias Value = SplitViewModel
+}
+
 extension FocusedValues {
     var appModel: AppModel? {
         get { self[AppModelFocusKey.self] }
@@ -85,6 +93,11 @@ extension FocusedValues {
     var deviceWorkspace: DeviceWorkspace? {
         get { self[DeviceWorkspaceFocusKey.self] }
         set { self[DeviceWorkspaceFocusKey.self] = newValue }
+    }
+
+    var splitView: SplitViewModel? {
+        get { self[SplitViewFocusKey.self] }
+        set { self[SplitViewFocusKey.self] = newValue }
     }
 }
 
@@ -99,6 +112,9 @@ private struct AppCommands: Commands {
     /// The focused window's device workspace, for the items that act on the
     /// window's device, stage and inspector.
     @FocusedValue(\.deviceWorkspace) private var workspace
+    /// The focused main window's split state, for the Split View toggle;
+    /// nil while the compact window is key (it publishes none).
+    @FocusedValue(\.splitView) private var splitView
     @Environment(\.openWindow) private var openWindow
     let avdActionDialogs: AvdActionDialogs
     let simulatorActionDialogs: SimulatorActionDialogs
@@ -313,7 +329,25 @@ private struct AppCommands: Commands {
                 Task { @MainActor in workspace?.window.toggleLogFocus() }
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
-            .disabled(workspace == nil)
+            // Log focus hides the sidebar window-wide and needs the detail
+            // column to itself; with two panes it is not offered.
+            .disabled(workspace == nil || splitView?.isSplit == true)
+
+            if multiWindowEnabled {
+                Toggle("Split View", isOn: Binding(
+                    get: { splitView?.isSplit == true },
+                    set: { on in
+                        guard let splitView, let model else { return }
+                        if on {
+                            splitView.openSplit(selection: nil, model: model)
+                        } else {
+                            splitView.closeSplit()
+                        }
+                    }
+                ))
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(splitView == nil)
+            }
 
             Menu("Inspectors") {
                 // Not listed for a device with no Controls panel (a watch, a headset simulator).

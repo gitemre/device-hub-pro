@@ -22,6 +22,7 @@ extension EnvironmentValues {
 struct DeviceSidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(DeviceWorkspace.self) private var workspace
+    @Environment(SplitViewModel.self) private var split
     @Environment(AvdActionDialogs.self) private var avdDialogs
     @Environment(SimulatorActionDialogs.self) private var simulatorDialogs
     @Environment(\.openWindow) private var openWindow
@@ -746,6 +747,9 @@ struct DeviceSidebarView: View {
         }
         Button("Open in New Window") {
             openWindow(value: WorkspaceSeed(selection: selection))
+        }
+        Button("Open in Split") {
+            split.openOrFocus(selection: selection, model: model)
         }
     }
 

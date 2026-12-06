@@ -233,9 +233,13 @@ struct LeadingToolbarAccessoryInstaller: NSViewRepresentable {
     private func install(from view: NSView) {
         DispatchQueue.main.async { [weak view] in
             guard let window = view?.window else { return }
-            guard !window.titlebarAccessoryViewControllers.contains(
+            if let existing = window.titlebarAccessoryViewControllers.first(
                 where: { $0 is LeadingToolbarAccessoryController }
-            ) else { return }
+            ) as? LeadingToolbarAccessoryController {
+                // The split's active pane changed: the cluster follows it.
+                existing.update(workspace: workspace)
+                return
+            }
             let controller = LeadingToolbarAccessoryController(model: model, workspace: workspace)
             controller.layoutAttribute = .left
             window.addTitlebarAccessoryViewController(controller)
@@ -254,9 +258,15 @@ final class LeadingToolbarAccessoryController: NSTitlebarAccessoryViewController
     private static let containerWidth: CGFloat = 420
 
     private let model: AppModel
-    /// The window's workspace, handed to the hosted cluster (an
-    /// `NSHostingView` does not inherit the window's environment).
-    private let workspace: DeviceWorkspace
+    /// The workspace the cluster acts on, handed to the hosted view (an
+    /// `NSHostingView` does not inherit the window's environment): the
+    /// window's own, or the split's active pane (`update(workspace:)`).
+    private var workspace: DeviceWorkspace
+    /// Re-injects the cluster's environment when the workspace changes.
+    private var applyWorkspace: ((DeviceWorkspace) -> Void)?
+    /// Bumped on every workspace change so the previous workspace's
+    /// column-visibility observation chain stops re-arming.
+    private var visibilityGeneration = 0
     private var trailingConstraint: NSLayoutConstraint?
     private weak var sidebarView: NSView?
     private var sidebarObservations: [NSKeyValueObservation] = []
@@ -278,8 +288,24 @@ final class LeadingToolbarAccessoryController: NSTitlebarAccessoryViewController
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// The split's active pane changed: the cluster's + menu, filter/sort
+    /// and sidebar toggle act on the new workspace, and the
+    /// column-visibility observation re-arms on it.
+    func update(workspace newWorkspace: DeviceWorkspace) {
+        guard newWorkspace !== workspace else { return }
+        workspace = newWorkspace
+        applyWorkspace?(newWorkspace)
+        visibilityGeneration += 1
+        observeColumnVisibility()
+        updateTrailing()
+    }
+
     override func loadView() {
         let cluster = NSHostingView(rootView: LeadingToolbarCluster().environment(model).environment(workspace))
+        applyWorkspace = { [weak self, weak cluster] workspace in
+            guard let self, let cluster else { return }
+            cluster.rootView = LeadingToolbarCluster().environment(self.model).environment(workspace)
+        }
         cluster.translatesAutoresizingMaskIntoConstraints = false
 
         let container = TitlebarPassthroughView()
@@ -339,13 +365,14 @@ final class LeadingToolbarAccessoryController: NSTitlebarAccessoryViewController
     /// it (animated like the column) even when AppKit reports no frame change
     /// for the collapsed column.
     private func observeColumnVisibility() {
+        let generation = visibilityGeneration
         withObservationTracking {
             _ = workspace.window.columnVisibility
         } onChange: { [weak self] in
             // Fires before the new value is stored; act on the next turn.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, self.visibilityGeneration == generation else { return }
                     self.updateTrailing(animated: !MotionMetrics.reduceMotion)
                     self.observeColumnVisibility()
                 }

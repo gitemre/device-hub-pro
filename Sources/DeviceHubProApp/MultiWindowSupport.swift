@@ -41,15 +41,17 @@ struct MultiWindowContentHost: View {
     @Environment(AppModel.self) private var model
     let seed: WorkspaceSeed
     @State private var workspace: DeviceWorkspace?
+    @State private var split: SplitViewModel?
 
     var body: some View {
         Group {
-            if let workspace {
+            if let workspace, let split {
                 ContentView()
                     .environment(workspace)
+                    .environment(split)
                     .background {
                         if model.launchOptions.multiWindowEnabled {
-                            WorkspaceWindowBinder(workspace: workspace, seedID: seed.id)
+                            WorkspaceWindowBinder(workspace: workspace, split: split, seedID: seed.id)
                         }
                     }
             } else {
@@ -65,6 +67,7 @@ struct MultiWindowContentHost: View {
                 // One window, one workspace: the flag off never opens a
                 // second main window, so this is always `model.workspace`.
                 workspace = model.workspace
+                split = SplitViewModel(primary: model.workspace, defaults: model.services.environment.defaults)
                 return
             }
             let claimed: DeviceWorkspace
@@ -79,6 +82,7 @@ struct MultiWindowContentHost: View {
                 claimed.deviceSelection = selection
             }
             workspace = claimed
+            split = SplitViewModel(primary: claimed, defaults: model.services.environment.defaults)
         }
     }
 }
@@ -106,11 +110,14 @@ struct CompactWorkspaceMirrorHost: View {
 /// AppKit configuration only — draws nothing.
 private struct WorkspaceWindowBinder: NSViewRepresentable {
     let workspace: DeviceWorkspace
+    /// The window's split state: the delegate's focus and close paths act
+    /// on its active pane and tear its second workspace down with the window.
+    let split: SplitViewModel
     /// The window's `WorkspaceSeed.id`: a pending ⌘T parent is keyed by it.
     let seedID: UUID
 
     func makeCoordinator() -> WorkspaceWindowDelegate {
-        WorkspaceWindowDelegate(workspace: workspace)
+        WorkspaceWindowDelegate(workspace: workspace, split: split)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -129,6 +136,7 @@ private struct WorkspaceWindowBinder: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.workspace = workspace
+        context.coordinator.split = split
         guard let window = nsView.window else { return }
         Self.bind(window, workspace: workspace, seedID: seedID, coordinator: context.coordinator)
     }
@@ -174,12 +182,17 @@ private struct WorkspaceWindowBinder: NSViewRepresentable {
 @MainActor
 final class WorkspaceWindowDelegate: NSObject, NSWindowDelegate {
     var workspace: DeviceWorkspace?
+    /// The window's split state, nil before the binder's first update: the
+    /// key window's focused workspace is its active pane, and the close
+    /// paths cover the second pane too.
+    var split: SplitViewModel?
     /// The delegate this one displaced (SwiftUI's own): every message this
     /// class does not implement goes there instead of being dropped.
     nonisolated(unsafe) var previous: NSWindowDelegate?
 
-    init(workspace: DeviceWorkspace) {
+    init(workspace: DeviceWorkspace, split: SplitViewModel? = nil) {
         self.workspace = workspace
+        self.split = split
     }
 
     override nonisolated func forwardingTarget(for selector: Selector!) -> Any? {
@@ -197,7 +210,8 @@ final class WorkspaceWindowDelegate: NSObject, NSWindowDelegate {
     /// soft session cap's "least recently focused" bookkeeping and moves
     /// in-app audio to this workspace (`DeviceWorkspace.applyAudioPolicy`).
     func windowDidBecomeKey(_ notification: Notification) {
-        workspace?.registry?.focusedID = workspace?.id
+        let target = split?.activeWorkspace ?? workspace
+        target?.registry?.focusedID = target?.id
         previous?.windowDidBecomeKey?(notification)
     }
 
@@ -211,7 +225,9 @@ final class WorkspaceWindowDelegate: NSObject, NSWindowDelegate {
            previous.windowShouldClose?(sender) == false {
             return false
         }
-        guard let workspace, workspace.media.isRecording else { return true }
+        let recording = workspace?.media.isRecording == true
+            || split?.second?.media.isRecording == true
+        guard recording else { return true }
         let alert = NSAlert()
         alert.messageText = "Stop recording and save?"
         alert.informativeText = "Closing this window stops the recording in progress."
@@ -222,8 +238,11 @@ final class WorkspaceWindowDelegate: NSObject, NSWindowDelegate {
     }
 
     /// Tears the session down (recording finalized, the lifecycle told)
-    /// before the workspace leaves the registry — never the reverse.
+    /// before the workspace leaves the registry — never the reverse. The
+    /// split's second pane goes with the window, its recording already
+    /// confirmed by `windowShouldClose`.
     func windowWillClose(_ notification: Notification) {
+        split?.tearDownSecondForWindowClose()
         workspace?.closeForWindow()
         workspace = nil
         previous?.windowWillClose?(notification)

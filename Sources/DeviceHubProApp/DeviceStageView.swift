@@ -183,21 +183,40 @@ private struct DeviceStatusPanel: View {
 private struct OwnedElsewherePlaceholder: View {
     @Environment(AppModel.self) private var model
     @Environment(DeviceWorkspace.self) private var workspace
+    @Environment(SplitViewModel.self) private var split
     let deviceName: String
     let owner: DeviceWorkspace
     let device: DeviceRef
 
+    /// The owner is the other pane of this window's split: the device is
+    /// one click away, not in another window.
+    private var ownerPane: SplitViewModel.Pane? { split.pane(of: owner) }
+
     var body: some View {
         ContentUnavailableView {
-            Label("Shown in another window", systemImage: "macwindow.on.rectangle")
+            Label(
+                ownerPane == nil ? "Shown in another window" : "Shown in the other pane",
+                systemImage: ownerPane == nil ? "macwindow.on.rectangle" : "rectangle.split.2x1"
+            )
         } description: {
-            Text("\(deviceName) is already mirrored in another window.")
+            Text(
+                ownerPane == nil
+                    ? "\(deviceName) is already mirrored in another window."
+                    : "\(deviceName) is already mirrored in the other pane."
+            )
         } actions: {
             HStack(spacing: 8) {
-                Button("Show Window") {
-                    model.registry.activate(owner.id)
+                if let ownerPane {
+                    Button("Show Pane") {
+                        split.activate(ownerPane)
+                    }
+                    .glassProminentButton()
+                } else {
+                    Button("Show Window") {
+                        model.registry.activate(owner.id)
+                    }
+                    .glassProminentButton()
                 }
-                .glassProminentButton()
 
                 Button("Move Here") {
                     moveHere()

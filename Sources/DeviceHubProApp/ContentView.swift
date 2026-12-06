@@ -4,7 +4,11 @@ import DeviceHubProKit
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    /// The window's own workspace: the left pane of a split, and the window
+    /// chrome's owner (the level applier, the visibility merge, the close
+    /// delegate's workspace). The device-facing surface reads `active`.
     @Environment(DeviceWorkspace.self) private var workspace
+    @Environment(SplitViewModel.self) private var split
     @Environment(AvdActionDialogs.self) private var avdDialogs
     @Environment(AppActionDialogs.self) private var appDialogs
     @Environment(\.openWindow) private var openWindow
@@ -15,9 +19,14 @@ struct ContentView: View {
     @State private var windowBox = WindowCapture.Box()
     @Environment(SimulatorActionDialogs.self) private var simulatorDialogs
 
+    /// The workspace the window's device-facing surface acts on: the split's
+    /// active pane, else the window's own (single mode, where the two are
+    /// the same instance and every read below is exactly what it was).
+    private var active: DeviceWorkspace { split.activeWorkspace }
+
     var body: some View {
-        @Bindable var capture = workspace.capture
-        @Bindable var window = workspace.window
+        @Bindable var capture = active.capture
+        @Bindable var window = active.window
 
         NavigationSplitView(columnVisibility: $window.columnVisibility) {
             DeviceSidebarView()
@@ -33,20 +42,26 @@ struct ContentView: View {
                 // in a bare NavigationSplitView).
                 .navigationSplitViewColumnWidth(min: 272, ideal: 300, max: 320)
         } detail: {
-            LogFocusSplit(isFocus: window.isLogFocus) {
-                DeviceStageView()
-                    .environment(pixelCatalog)
-                    .frame(minWidth: 1, maxWidth: .infinity, minHeight: 1, maxHeight: .infinity)
-            } log: {
-                LogFocusView()
+            Group {
+                if let second = split.second {
+                    splitDetail(second: second)
+                } else {
+                    LogFocusSplit(isFocus: window.isLogFocus) {
+                        DeviceStageView()
+                            .environment(pixelCatalog)
+                            .frame(minWidth: 1, maxWidth: .infinity, minHeight: 1, maxHeight: .infinity)
+                    } log: {
+                        LogFocusView()
+                    }
+                    .background(
+                        Button("") { window.exitLogFocus() }
+                            .keyboardShortcut(.escape, modifiers: [])
+                            .disabled(!window.isLogFocus)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    )
+                }
             }
-            .background(
-                Button("") { workspace.window.exitLogFocus() }
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .disabled(!window.isLogFocus)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-            )
             .background(Color(nsColor: .textBackgroundColor), ignoresSafeAreaEdges: .top)
             .modifier(StageWindowTitle())
             .inspector(isPresented: $window.showInspector) {
@@ -54,26 +69,30 @@ struct ContentView: View {
                     .inspectorColumnWidth(min: 260, ideal: 280, max: 360)
             }
         }
+        // The device-facing surface follows the split's active pane: the
+        // sidebar's selection, the stage title, the inspector, the sheets
+        // and the toolbar read their workspace from here. Single mode's
+        // active pane is the window's own workspace, so nothing changes.
+        .environment(active)
         .toolbar {
             trailingToolbar
         }
         .toolbar(removing: .sidebarToggle)
-        .trackingWorkspaceWindowVisibility()
+        .modifier(MainWindowDrivers(enabled: !split.isSplit))
         .background(MainWindowLevelApplier(workspace: workspace))
-        .drivingPhysicalLiveView()
         .alert(
             "Several Devices Are Mirroring",
             isPresented: Binding(
-                get: { window.sessionCapWarning != nil },
-                set: { if !$0 { workspace.resolveSessionCapWarning(stop: false) } }
+                get: { sessionCapWorkspace != nil },
+                set: { if !$0 { sessionCapWorkspace?.resolveSessionCapWarning(stop: false) } }
             ),
-            presenting: window.sessionCapWarning
+            presenting: sessionCapWorkspace?.window.sessionCapWarning
         ) { warning in
             Button("Stop \(warning.leastRecentlyFocusedName) & Continue") {
-                workspace.resolveSessionCapWarning(stop: true)
+                sessionCapWorkspace?.resolveSessionCapWarning(stop: true)
             }
             Button("Continue Anyway", role: .cancel) {
-                workspace.resolveSessionCapWarning(stop: false)
+                sessionCapWorkspace?.resolveSessionCapWarning(stop: false)
             }
         } message: { warning in
             Text("4 devices are already mirroring in other windows. \(warning.leastRecentlyFocusedName) was focused longest ago.")
@@ -106,7 +125,7 @@ struct ContentView: View {
             if UserFacingText.offersAndroidSetup(activeErrorCenter.errorMessage) {
                 Button("Set Up Android Tools\u{2026}") {
                     activeErrorCenter.errorMessage = nil
-                    workspace.window.isAndroidSetupPresented = true
+                    window.isAndroidSetupPresented = true
                 }
             }
             Button("OK") { activeErrorCenter.errorMessage = nil }
@@ -142,9 +161,9 @@ struct ContentView: View {
                 guard confirmed else { return }
                 switch confirmation {
                 case .clearData(let package, _):
-                    Task { await workspace.apps.clearAppData(package: package) }
+                    Task { await active.apps.clearAppData(package: package) }
                 case .uninstall(let package, _):
-                    Task { await workspace.apps.uninstallApp(package: package) }
+                    Task { await active.apps.uninstallApp(package: package) }
                 }
             }
         )
@@ -167,17 +186,17 @@ struct ContentView: View {
         .sheet(isPresented: $window.isLogsSheetPresented) {
             LogsSheet()
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(isPresented: $window.isAndroidSetupPresented) {
             AndroidSetupSheet()
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(item: $window.problemReportRequest) { request in
             ProblemReportSheet(request: request)
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(item: Binding(
             get: { window.teamPickerRequest },
@@ -191,17 +210,17 @@ struct ContentView: View {
         .sheet(isPresented: $window.isConnectPhonePresented) {
             ConnectAndroidPhoneSheet()
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(isPresented: $window.isPairSheetPresented) {
             PairNearbySheet()
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(item: $capture.annotationEditRequest) { request in
             AnnotationEditorView(basePNG: request.png)
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         // A background job's license question: the create sheet is gone by
         // then, so the window asks (the download sheet asks for its own).
@@ -218,26 +237,89 @@ struct ContentView: View {
         .sheet(item: $window.createFormFactor) { factor in
             AvdCreateSheet(formFactor: factor)
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .sheet(isPresented: $window.isCatalogPresented) {
             CatalogView()
                 .environment(model)
-                .environment(workspace)
+                .environment(active)
         }
         .focusedSceneValue(\.appModel, model)
-        .focusedSceneValue(\.deviceWorkspace, workspace)
+        .focusedSceneValue(\.deviceWorkspace, active)
+        .focusedSceneValue(\.splitView, split)
     }
 
     // MARK: - Status
 
-    /// The error alert's center: whichever of the app-global center and this
-    /// window's own workspace wrote `errorMessage` most recently
-    /// (`StatusCenter.active(error:_:)`). With one workspace this always
-    /// resolves to whichever one the failing flow actually wrote, so the
-    /// alert reads exactly as it did with the one shared center.
+    /// The error alert's center: whichever of the app-global center and the
+    /// window's workspaces wrote `errorMessage` most recently
+    /// (`StatusCenter.active(error:_:)`). Both panes fold in, not only the
+    /// active one: a failure in the pane the user is not looking at must
+    /// still raise its alert. With one workspace this always resolves to
+    /// whichever one the failing flow actually wrote, so the alert reads
+    /// exactly as it did with the one shared center.
     private var activeErrorCenter: StatusCenter {
-        StatusCenter.active(error: model.status, workspace.status)
+        StatusCenter.active(error: model.status, paneErrorCenter)
+    }
+
+    /// The more recently written of the two panes' centers (the window's
+    /// own twice over while there is no second pane).
+    private var paneErrorCenter: StatusCenter {
+        StatusCenter.active(error: workspace.status, split.second?.status ?? workspace.status)
+    }
+
+    /// The pane whose session-cap warning the alert shows: the warning is
+    /// written by the workspace that started the session over the cap,
+    /// which may be either pane — the resolution acts on that same one.
+    private var sessionCapWorkspace: DeviceWorkspace? {
+        if workspace.window.sessionCapWarning != nil { return workspace }
+        if let second = split.second, second.window.sessionCapWarning != nil { return second }
+        return nil
+    }
+
+    // MARK: - Split layout
+
+    /// The detail column with two panes: the left at the divider's share,
+    /// the right filling the rest, the draggable rule between them. Each
+    /// pane is the same `DeviceStageView` the single window shows, in its
+    /// own workspace's environment, with its own visibility tracking and
+    /// physical-view driver (the window-level ones are off in split mode).
+    @ViewBuilder
+    private func splitDetail(second: DeviceWorkspace) -> some View {
+        @Bindable var splitModel = split
+        GeometryReader { geometry in
+            let total = geometry.size.width
+            let fraction = SplitViewModel.clampedFraction(split.dividerFraction, total: total)
+            HStack(spacing: 0) {
+                splitPane(.primary, workspace)
+                    .frame(width: max(SplitViewModel.minPaneWidth, fraction * total))
+                SplitDivider(fraction: $splitModel.dividerFraction, totalWidth: total)
+                splitPane(.secondary, second)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    /// One pane: the stage in its workspace's environment, its frame
+    /// reported for the click monitor, and a hairline marking the active
+    /// pane. The environment goes on last so the visibility tracker and
+    /// the physical-view driver read this pane's workspace too.
+    @ViewBuilder
+    private func splitPane(_ pane: SplitViewModel.Pane, _ paneWorkspace: DeviceWorkspace) -> some View {
+        DeviceStageView()
+            .environment(pixelCatalog)
+            .trackingWorkspaceWindowVisibility()
+            .drivingPhysicalLiveView()
+            .environment(paneWorkspace)
+            .frame(minWidth: 1, maxWidth: .infinity, minHeight: 1, maxHeight: .infinity)
+            .background(PaneFrameProbe { frame in split.setFrame(frame, for: pane) })
+            .overlay {
+                if split.activePane == pane {
+                    Rectangle()
+                        .strokeBorder(Color.accentColor.opacity(0.5), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 
     // MARK: - Toolbar
@@ -245,15 +327,18 @@ struct ContentView: View {
     /// The compact mirror window's state, shared by the Device menu and the
     /// toolbar overflow's item.
     private var compactMirrorState: CompactMirrorMenuState {
-        compactMirrorMenuState(
+        // The compact window replaces the whole main window; with two panes
+        // on screen there is nothing it can replace, so it is not offered.
+        guard !split.isSplit else { return .unavailable }
+        return compactMirrorMenuState(
             // Only the selected row's device: a stopped AVD selected after a
             // live one must not open the earlier device's compact window.
-            isLive: workspace.contextIsSelection && compactMirrorIsLive(
-                activeSerial: workspace.context.serial,
-                device: workspace.context.device,
-                hasSession: workspace.mirror.session != nil
+            isLive: active.contextIsSelection && compactMirrorIsLive(
+                activeSerial: active.context.serial,
+                device: active.context.device,
+                hasSession: active.mirror.session != nil
             ),
-            isCompactOpen: workspace.window.isCompactMirrorPresented
+            isCompactOpen: active.window.isCompactMirrorPresented
         )
     }
 
@@ -266,11 +351,11 @@ struct ContentView: View {
             // The compact scene is `WindowGroup(id:for: WorkspaceID.self)`:
             // opening or dismissing it by id alone would
             // not name a window.
-            workspace.window.beginCompactSwitch(from: windowBox.window)
-            openWindow(id: CompactMirrorWindow.id, value: workspace.id)
+            active.window.beginCompactSwitch(from: windowBox.window)
+            openWindow(id: CompactMirrorWindow.id, value: active.id)
         case .close:
-            workspace.window.restoreMainWindowAfterCompact()
-            dismissWindow(id: CompactMirrorWindow.id, value: workspace.id)
+            active.window.restoreMainWindowAfterCompact()
+            dismissWindow(id: CompactMirrorWindow.id, value: active.id)
         case .unavailable:
             break
         }
@@ -330,7 +415,7 @@ struct ContentView: View {
         if !model.adbIsAvailable {
             plainToolbarItem(ToolbarItem(id: "adb-warning", placement: .primaryAction) {
                 Button {
-                    workspace.window.isAndroidSetupPresented = true
+                    active.window.isAndroidSetupPresented = true
                 } label: {
                     Image(systemName: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -343,9 +428,13 @@ struct ContentView: View {
 
         // Device Hub's inspector controls: sit at the very trailing edge,
         // above the inspector pane.
-        plainToolbarItem(ToolbarItem(id: "log-focus-capsule", placement: .primaryAction) {
-            SelfObservingToolbarItemContent { logFocusCapsule }
-        })
+        // Log focus hides the sidebar window-wide and needs the detail
+        // column to itself; with two panes it is not offered.
+        if !split.isSplit {
+            plainToolbarItem(ToolbarItem(id: "log-focus-capsule", placement: .primaryAction) {
+                SelfObservingToolbarItemContent { logFocusCapsule }
+            })
+        }
 
         plainToolbarItem(ToolbarItem(id: "inspector-capsule", placement: .primaryAction) {
             SelfObservingToolbarItemContent { inspectorCapsule }
@@ -365,7 +454,7 @@ struct ContentView: View {
                 help: SoftKeyboardHint.tooltip(
                     base: "Capture Keyboard",
                     captureEnabled: model.preferences.keyboardForwardingEnabled,
-                    serial: workspace.liveSelectionSerial
+                    serial: active.liveSelectionSerial
                 ),
                 accessibilityLabel: "Capture Keyboard",
                 action: { model.setKeyboardCapture(!model.preferences.keyboardForwardingEnabled) }
@@ -375,8 +464,8 @@ struct ContentView: View {
             }
             // Device Hub's keyboard toggle is dimmed while the device is off.
             .disabled(!stageZoomIsAvailable(
-                liveSelectionSerial: workspace.liveSelectionSerial,
-                hasSession: workspace.selectedDeviceHasSession
+                liveSelectionSerial: active.liveSelectionSerial,
+                hasSession: active.selectedDeviceHasSession
             ))
             .popover(
                 isPresented: Binding(
@@ -397,14 +486,14 @@ struct ContentView: View {
             // in the View menu.
             // Listed only for a device whose display can be resized (a resizable
             // AVD); a stopped one keeps it dimmed.
-            if workspace.offersResizeMode {
-                let canResize = workspace.canEnterResizeMode
-                let isResizing = workspace.isInResizeMode
+            if active.offersResizeMode {
+                let canResize = active.canEnterResizeMode
+                let isResizing = active.isInResizeMode
                 toolbarIconButton(
                     toggleState: isResizing,
                     help: isResizing ? "Exit resize mode" : "Enter resize mode",
                     accessibilityLabel: "Resize mode",
-                    action: { workspace.window.toggleResizeMode() }
+                    action: { active.window.toggleResizeMode() }
                 ) {
                     Image(systemName: "aspectratio")
                         .foregroundStyle(isResizing ? Color.accentColor : (canResize ? ToolbarInk.label : Color.secondary))
@@ -417,7 +506,7 @@ struct ContentView: View {
     /// The stage shows the selected foldable in its 3D model, which has a
     /// zoom of its own.
     private var showsDeviceModel: Bool {
-        DeviceModelStageView.isShown(in: workspace, model: model)
+        DeviceModelStageView.isShown(in: active, model: model)
     }
 
     /// TB-03: DH's 151×36 pt zoom capsule (− │ fit 1 +).
@@ -426,44 +515,44 @@ struct ContentView: View {
         // model has a zoom of its own (pinch, scroll): the stage zoom's scale
         // modes measure the 2D screen it does not draw.
         let isDisabled = !stageZoomIsAvailable(
-            liveSelectionSerial: workspace.liveSelectionSerial,
-            hasSession: workspace.selectedDeviceHasSession
+            liveSelectionSerial: active.liveSelectionSerial,
+            hasSession: active.selectedDeviceHasSession
         ) || showsDeviceModel
         return ToolbarSegmentedCapsule(
             segments: [
                 ToolbarSegment(
                     id: "zoom-out",
-                    isDisabled: isDisabled || workspace.window.isAtMinZoom,
+                    isDisabled: isDisabled || active.window.isAtMinZoom,
                     help: "Zoom Out",
-                    action: { workspace.window.zoomOut() }
+                    action: { active.window.zoomOut() }
                 ) {
                     Image(systemName: "minus.magnifyingglass")
                 },
                 ToolbarSegment(
                     id: "zoom-fit",
-                    isActive: workspace.window.zoomIsFit,
+                    isActive: active.window.zoomIsFit,
                     isDisabled: isDisabled,
                     help: "Zoom to Fit",
                     label: "Zoom to Fit",
-                    action: { workspace.window.resetZoom() }
+                    action: { active.window.resetZoom() }
                 ) {
                     fitZoomIcon
                 },
                 ToolbarSegment(
                     id: "zoom-physical",
-                    isActive: workspace.window.zoomIsPhysicalSize,
-                    isDisabled: isDisabled || !workspace.window.canShowPhysicalSize,
+                    isActive: active.window.zoomIsPhysicalSize,
+                    isDisabled: isDisabled || !active.window.canShowPhysicalSize,
                     help: "Physical Size",
                     label: "Physical Size",
-                    action: { workspace.window.physicalSizeZoom() }
+                    action: { active.window.physicalSizeZoom() }
                 ) {
                     Image(systemName: "1.magnifyingglass")
                 },
                 ToolbarSegment(
                     id: "zoom-in",
-                    isDisabled: isDisabled || workspace.window.isAtMaxZoom,
+                    isDisabled: isDisabled || active.window.isAtMaxZoom,
                     help: "Zoom In",
-                    action: { workspace.window.zoomIn() }
+                    action: { active.window.zoomIn() }
                 ) {
                     Image(systemName: "plus.magnifyingglass")
                 },
@@ -477,13 +566,26 @@ struct ContentView: View {
     /// compress-arrows button switches to the compact window ("Open in New
     /// Window" to assistive tech); its "..." holds the device's own actions
     /// (`ToolbarMoreCapsule`).
+    @ViewBuilder
     private var rotateMoreCapsule: some View {
-        ToolbarMoreCapsule(
-            leadingSymbol: "arrow.up.right.and.arrow.down.left",
-            leadingHelp: "Switch to compact window",
-            leadingAccessibilityLabel: "Open in New Window",
-            leadingAction: { toggleCompactMirror() }
-        )
+        if split.isSplit {
+            // The compact switch replaces the whole window, so it is not
+            // offered with two panes; the leading button closes the split
+            // instead (the View menu's toggle does the same).
+            ToolbarMoreCapsule(
+                leadingSymbol: "arrow.down.right.and.arrow.up.left",
+                leadingHelp: "Close Split View",
+                leadingAccessibilityLabel: "Close Split View",
+                leadingAction: { split.closeSplit() }
+            )
+        } else {
+            ToolbarMoreCapsule(
+                leadingSymbol: "arrow.up.right.and.arrow.down.left",
+                leadingHelp: "Switch to compact window",
+                leadingAccessibilityLabel: "Open in New Window",
+                leadingAction: { toggleCompactMirror() }
+            )
+        }
     }
 
     /// TB-04: DH's 112×36 pt [sliders │ doc │ i] capsule. Like DH, the
@@ -498,10 +600,10 @@ struct ContentView: View {
             segments: [
                 ToolbarSegment(
                     id: "log-focus",
-                    isActive: workspace.window.isLogFocus,
-                    help: workspace.window.isLogFocus ? "Exit Log Focus" : "Log Focus",
+                    isActive: active.window.isLogFocus,
+                    help: active.window.isLogFocus ? "Exit Log Focus" : "Log Focus",
                     label: "Log Focus",
-                    action: { workspace.window.toggleLogFocus() }
+                    action: { active.window.toggleLogFocus() }
                 ) {
                     Image(systemName: "text.alignleft")
                 },
@@ -514,14 +616,14 @@ struct ContentView: View {
     private var inspectorCapsule: some View {
         // A family with no Controls panel (an Apple Watch or Vision simulator) has no
         // Settings segment: it would open an empty panel.
-        let hasControlsPanel = workspace.deviceFamily?.hasControlsPanel ?? true
+        let hasControlsPanel = active.deviceFamily?.hasControlsPanel ?? true
         let settingsSegments: [ToolbarSegment] = hasControlsPanel ? [
             ToolbarSegment(
                 id: "inspector-controls",
-                isActive: workspace.window.isInspectorToolbarButtonActive(.controls),
+                isActive: active.window.isInspectorToolbarButtonActive(.controls),
                 help: "Settings",
                 label: "Edit",
-                action: { workspace.window.selectInspectorTab(.controls) }
+                action: { active.window.selectInspectorTab(.controls) }
             ) {
                 Image(systemName: "slider.horizontal.3")
             },
@@ -530,10 +632,10 @@ struct ContentView: View {
             segments: settingsSegments + [
                 ToolbarSegment(
                     id: "inspector-diagnostics",
-                    isActive: workspace.window.isInspectorToolbarButtonActive(.diagnostics),
+                    isActive: active.window.isInspectorToolbarButtonActive(.diagnostics),
                     help: "Reports",
                     label: "Text Document",
-                    action: { workspace.window.selectInspectorTab(.diagnostics) }
+                    action: { active.window.selectInspectorTab(.diagnostics) }
                 ) {
                     // DH's own glyph (its AX identifier): not `doc.text`.
                     Image(systemName: "text.document")
@@ -542,9 +644,9 @@ struct ContentView: View {
                 // circled one.
                 ToolbarSegment(
                     id: "inspector-info",
-                    isActive: workspace.window.isInspectorToolbarButtonActive(.deviceInfo),
+                    isActive: active.window.isInspectorToolbarButtonActive(.deviceInfo),
                     help: "Info",
-                    action: { workspace.window.toggleDeviceInfoInspector() }
+                    action: { active.window.toggleDeviceInfoInspector() }
                 ) {
                     Image(systemName: "info")
                 },
@@ -722,15 +824,20 @@ private struct PixelCatalogRefreshHost: View {
 private struct StatusBannerHost: View {
     @Environment(AppModel.self) private var model
     @Environment(DeviceWorkspace.self) private var workspace
+    @Environment(SplitViewModel.self) private var split
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Whichever of the app-global center and this window's own workspace
-    /// wrote `statusMessage` most recently (`StatusCenter.active(status:_:)`,
-    /// ) — the same merge the error alert uses
-    /// (`ContentView.activeErrorCenter`), so a single window's banner reads
-    /// exactly as the one shared center used to.
+    /// Whichever of the app-global center and the window's workspaces wrote
+    /// `statusMessage` most recently (`StatusCenter.active(status:_:)`) —
+    /// the same merge the error alert uses (`ContentView.activeErrorCenter`),
+    /// both panes folded in so the inactive pane's progress still shows, so
+    /// a single window's banner reads exactly as the one shared center used
+    /// to.
     private var activeCenter: StatusCenter {
-        StatusCenter.active(status: model.status, workspace.status)
+        StatusCenter.active(
+            status: model.status,
+            StatusCenter.active(status: workspace.status, split.second?.status ?? workspace.status)
+        )
     }
 
     private var message: String? { activeCenter.statusMessage }
@@ -759,6 +866,24 @@ private struct StatusBannerHost: View {
             if let message {
                 AccessibilityNotification.Announcement(message).post()
             }
+        }
+    }
+}
+
+/// The window-level visibility tracker and physical-view driver, for the
+/// single-pane window only: in split mode each pane carries its own (both
+/// panes' workspaces need the window's visibility and their own reconcile),
+/// and these would drive the active pane a second time.
+private struct MainWindowDrivers: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .trackingWorkspaceWindowVisibility()
+                .drivingPhysicalLiveView()
+        } else {
+            content
         }
     }
 }
