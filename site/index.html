@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Device Hub Pro: Android emulators, phones and iOS simulators on your Mac</title>
-  <meta name="description" content="Free, open-source Mac app that mirrors and controls Android emulators, Android phones, iOS simulators and iPhones in one window. Change device settings, capture screenshots and video, read logs. No Android Studio needed.">
+  <meta name="description" content="Free, open-source Mac app that mirrors and controls Android emulators, Android phones, iOS simulators and iPhones in one window — with side-by-side Split View and a built-in MCP server for AI coding agents. No Android Studio needed.">
   <link rel="canonical" href="https://gitemre.github.io/device-hub-pro/">
   <link rel="icon" type="image/png" sizes="64x64" href="assets/icon-64.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -61,7 +61,9 @@
       { "@type": "Question", "name": "Which Macs does it run on?",
         "acceptedAnswer": { "@type": "Answer", "text": "macOS 15 or later on an Apple silicon Mac. iPhone Duo in 3D needs Xcode 27.1, which runs on macOS 26.6 or later." } },
       { "@type": "Question", "name": "Can I change settings on several devices at once?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Select several devices, Android and iOS mixed, and set the appearance, text size, language, location or a clean status bar on all of them, or apply a saved settings profile." } }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Select several devices, Android and iOS mixed, and set the appearance, text size, language, location or a clean status bar on all of them, or apply a saved settings profile." } },
+      { "@type": "Question", "name": "Can AI coding agents control devices through MCP?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Turn on the built-in local MCP server in Settings ▸ AI Agents and paste the Setup Prompt into Claude Code, Cursor, Codex, Antigravity or any stdio MCP client. It exposes 27 tools and 5 workflow prompts across Android emulators, Android phones, iOS simulators and physical iPhones over a local Unix socket, with opt-in control gates and sensitive-field redaction." } }
     ]
   }
   </script>
@@ -74,6 +76,7 @@
       <a class="brand" href="./"><img src="assets/icon-64.png" alt="" width="26" height="26">Device Hub Pro</a>
       <nav class="nav" aria-label="Main">
         <a class="wide" href="features.html">Features</a>
+        <a class="wide" href="#ai-agents">AI agents</a>
         <a class="wide" href="#settings">Device settings</a>
         <a href="iphone-duo.html">iPhone Duo</a>
         <a class="wide" href="https://github.com/gitemre/device-hub-pro">GitHub</a>
@@ -86,7 +89,7 @@
     <div class="hero">
       <div class="wrap">
         <div class="hero-grid">
-          <a class="announce" href="iphone-duo.html"><b>New</b> iPhone Duo simulator, folded in 3D <span aria-hidden="true">→</span></a>
+          <a class="announce" href="#ai-agents"><b>New</b> Built-in MCP server for AI agents, and Split View <span aria-hidden="true">→</span></a>
           <span class="label">Free · Open source · macOS 15+</span>
           <h1>Android and iOS devices, side by side on your Mac.</h1>
           <div class="hero-sub">
@@ -180,6 +183,23 @@
       </div>
     </section>
 
+    <section id="ai-agents" class="section" aria-labelledby="agents-title">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="label">AI agents · MCP &amp; CLI</span>
+          <h2 id="agents-title">Let your coding agent see and drive every device</h2>
+          <p>Turn on the built-in local MCP server in <span class="mono">Settings ▸ AI Agents</span> and paste the Setup Prompt into Claude Code, Cursor, Codex, Antigravity or any stdio MCP client. Works across Android emulators, Android phones, iOS simulators and physical iPhones.</p>
+        </div>
+        <dl class="more">
+          <div><dt>27 tools &amp; 5 workflow prompts</dt><dd>Screenshots, live logs, UI hierarchy inspection, semantic <span class="mono">tap_element</span> and <span class="mono">wait_for_element</span>, gestures, typing, app install, deep links and device Controls.</dd></div>
+          <div><dt>One-step client setup</dt><dd>Copy the universal Setup Prompt straight from Settings so your agent configures itself automatically, or install the bundled <span class="mono">dhp</span> CLI and Agent Skill in one click.</dd></div>
+          <div><dt>Local and opt-in</dt><dd>Off by default. Talks over an authenticated local Unix socket with no cloud relay, per-platform read/control toggles, password/OTP redaction and a visible-window consent gate for physical iPhones.</dd></div>
+          <div><dt>Scriptable <span class="mono">dhp</span> CLI</dt><dd>Run the same device inspection, screenshot, log and input commands from terminal scripts or agents without setting up MCP.</dd></div>
+        </dl>
+        <p style="margin-top:32px"><a class="btn btn-ghost" href="https://github.com/gitemre/device-hub-pro/blob/main/docs/ai-agents.md">AI Agents setup guide →</a></p>
+      </div>
+    </section>
+
     <section class="section" aria-labelledby="tools-title">
       <div class="wrap">
         <div class="section-head">
@@ -261,10 +281,12 @@
           <h2 id="more-title">What else it does</h2>
         </div>
         <dl class="more">
+          <div><dt>Split View</dt><dd>Put two devices side by side in one window (<kbd>⌥⌘S</kbd>) — for example an iPhone simulator next to an Android emulator — with a resizable divider and live input on both.</dd></div>
           <div><dt>Mirror and control</dt><dd>Up to 60 fps. Click, scroll, type, rotate and press hardware buttons, with multi-touch on emulators and phones.</dd></div>
           <div><dt>Capture</dt><dd>Screenshots with <kbd>⇧⌘S</kbd>, annotated screenshots, recordings with no length limit, and a replay of the last 15 to 60 seconds.</dd></div>
           <div><dt>Apps</dt><dd>Drop an APK, an app bundle set or a folder of split APKs to install. Launch, stop, clear data, uninstall.</dd></div>
           <div><dt>Many devices at once</dt><dd>Select several devices, Android and iOS mixed, then change a setting, open a link, install a build or take one screenshot each.</dd></div>
+          <div><dt>AI agents (MCP &amp; CLI)</dt><dd>Built-in local MCP server (<span class="mono">dhp mcp</span>) and <span class="mono">dhp</span> CLI so coding agents can inspect UI trees, read logs, drive apps and verify fixes.</dd></div>
           <div><dt>Push and deep links</dt><dd>Drag a <span class="mono">.apns</span> file onto a simulator, keep a library of payloads and saved links, launch apps with arguments.</dd></div>
           <div><dt>Real iPhones, opt-in</dt><dd>Live screen over USB, mouse and keyboard control, apps, reports and the Controls the phone allows.</dd></div>
           <div><dt>Crash reports</dt><dd>Simulator crash reports in the window, newest first, with the app's own crashes one click away.</dd></div>
@@ -294,6 +316,8 @@
             <p>macOS 15 or later on an Apple silicon Mac. iPhone Duo in 3D needs Xcode 27.1, which runs on macOS 26.6 or later.</p></details>
           <details><summary>Can I change settings on several devices at once?</summary>
             <p>Yes. Select several devices, Android and iOS mixed, and set the appearance, text size, language, location or a clean status bar on all of them, or apply a saved settings profile.</p></details>
+          <details><summary>Can AI coding agents control devices through MCP?</summary>
+            <p>Yes. Turn on the built-in local MCP server in <span class="mono">Settings ▸ AI Agents</span> and paste the Setup Prompt into Claude Code, Cursor, Codex, Antigravity or any stdio MCP client. It exposes 27 tools and 5 workflow prompts across Android emulators, Android phones, iOS simulators and physical iPhones over a local Unix socket, with opt-in control gates and sensitive-field redaction. <a href="https://github.com/gitemre/device-hub-pro/blob/main/docs/ai-agents.md">AI Agents guide</a>.</p></details>
         </div>
       </div>
     </section>
