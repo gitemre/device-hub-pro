@@ -45,18 +45,43 @@
 ## What it does
 
 - 📱 **All your devices in one list:** emulators, Android phones, iOS simulators, iPhones
+- 🪟 **Split View:** run two devices side by side in one window (`⌥⌘S`) with a resizable divider
 - 🪞 **Mirror and control:** up to 60 fps, click, type, rotate, hardware buttons
 - 🎛️ **Change device settings:** dark mode, text size, network, battery, location, language…
 - 📸 **Capture:** screenshots, screen recordings, logs, crash reports
 - 📦 **Manage apps:** drag and drop to install, launch, clear data, open deep links
-- 🤖 **Built-in AI Agents (MCP & CLI):** connect Claude Code, Cursor, Codex, Qwen Code, Antigravity, or Gemini CLI over local stdio MCP (`dhp mcp`) or the `dhp` CLI to inspect UI trees, tap elements, type, take screenshots, read logs/crashes, and drive Android & iOS devices ([guide](docs/ai-agents.md))
+- 🤖 **AI Agents (MCP & CLI):** built-in local MCP server (`dhp mcp`) and `dhp` CLI for Android and iOS ([guide](docs/ai-agents.md))
 - 🧰 **No Android Studio needed:** the app installs Google's tools for you
+
+## AI Agents (MCP & CLI)
+
+Device Hub Pro ships with a local MCP server and the bundled `dhp` CLI (27 tools and 5 workflow prompts) so Claude Code, Cursor, Codex, Antigravity, Qwen Code, Gemini CLI, or any stdio MCP client can inspect UI trees, tap elements by label, take screenshots, read logs and crashes, install apps, and toggle Controls on Android and iOS devices.
+
+1. Open **Settings ▸ AI Agents** and turn on the local MCP server (off by default)
+2. Click **Copy Setup Prompt** and paste it into your coding agent (or install the `dhp` CLI / Agent Skill in one click)
+3. Ask your agent to inspect a device, check logs, or verify a screen
+
+Everything runs locally over an authenticated Unix socket with per-platform read/control toggles, automatic password/OTP redaction, and a visible-window consent gate for physical iPhones. See [docs/ai-agents.md](docs/ai-agents.md) for the full tool list and manual config.
 
 ## Install
 
 1. [Download the latest `.dmg`](https://github.com/gitemre/device-hub-pro/releases/latest)
 2. Drag **Device Hub Pro** to Applications
 3. Open it. Updates arrive inside the app.
+
+<details>
+<summary>Build from source</summary>
+
+Requires macOS 15+ and Xcode (Swift 6.1+):
+
+```sh
+git clone https://github.com/gitemre/device-hub-pro.git
+cd device-hub-pro
+swift build
+.build/debug/DeviceHubPro
+```
+
+</details>
 
 ## Requirements
 
@@ -68,7 +93,7 @@
 ## Good to know
 
 - 🔒 **No tracking:** no accounts, analytics or telemetry.
-- ⚠️ **Some iOS features use private Apple interfaces** (simulator touch, iPhone fast input and live view). Each can be turned off, and a macOS or Xcode update may break them for a while.
+- ⚠️ **Some iOS features use private Apple interfaces** (simulator touch and UI tree, iPhone fast input and live view). Each can be turned off, and a macOS or Xcode update may break them for a while.
 
 ## More
 
