@@ -6,6 +6,12 @@ All notable changes to Device Hub Pro are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-23
+
+### Added
+
+- **Settings ▸ Emulator ▸ Graphics:** Choose between Hardware (Default), Hardware (No Vulkan) (`-feature -Vulkan`), and Software (`-gpu software`) rendering for Android emulators started from Device Hub Pro (#33).
+
 ## [1.3.1] - 2026-12-06
 
 ### Fixed
