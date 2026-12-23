@@ -644,6 +644,10 @@ final class AppModel {
         }
     }
 
+    func setEmulatorGraphicsMode(_ mode: EmulatorGraphicsMode) {
+        preferences.setEmulatorGraphicsMode(mode)
+    }
+
     @ObservationIgnored private var localNetworkTask: Task<Void, Never>?
 
     /// Whether adb has been found. Stored (not derived from `adbClient`) so

@@ -170,7 +170,8 @@ final class EmulatorBootController {
                 grpcPort: requestedPort,
                 audioEnabled: emulatorAudioMode.emulatorAudioEnabled,
                 coldBoot: coldBoot,
-                grpcTokenAuth: true
+                grpcTokenAuth: true,
+                graphicsMode: emulatorGraphicsMode
             )
         } catch {
             EmulatorManager.releasePortReservation(requestedPort)
@@ -352,6 +353,7 @@ final class EmulatorBootController {
     // names the moved call sites use, so their text is unchanged.
 
     private var emulatorAudioMode: EmulatorAudioMode { preferences.emulatorAudioMode }
+    private var emulatorGraphicsMode: EmulatorGraphicsMode { preferences.emulatorGraphicsMode }
 
     private var errorMessage: String? {
         get { status.errorMessage }

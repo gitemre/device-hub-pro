@@ -17,6 +17,43 @@ public enum EmulatorError: Error, CustomStringConvertible {
     }
 }
 
+/// How the Android emulator renders its graphics.
+///
+/// `hardware` is the default (`-gpu host`): full host GPU acceleration
+/// including guest Vulkan. `hardwareWithoutVulkan` keeps host OpenGL ES
+/// acceleration while disabling guest Vulkan (`-gpu host -feature -Vulkan`),
+/// avoiding Vulkan-to-Metal rendering artifacts (such as magenta blocks or
+/// missing glyphs in Chrome's Skia Vulkan renderer) without dropping to CPU
+/// rendering. `software` uses the emulator's software renderer
+/// (`-gpu software`).
+public enum EmulatorGraphicsMode: String, CaseIterable, Identifiable, Sendable {
+    case hardware
+    case hardwareWithoutVulkan
+    case software
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .hardware: return "Hardware (Default)"
+        case .hardwareWithoutVulkan: return "Hardware (No Vulkan)"
+        case .software: return "Software"
+        }
+    }
+
+    /// The `-gpu` and `-feature` arguments passed to the emulator binary.
+    public var emulatorArguments: [String] {
+        switch self {
+        case .hardware:
+            ["-gpu", "host"]
+        case .hardwareWithoutVulkan:
+            ["-gpu", "host", "-feature", "-Vulkan"]
+        case .software:
+            ["-gpu", "software"]
+        }
+    }
+}
+
 /// A running emulator VM discovered from the process list.
 public struct RunningEmulator: Sendable, Hashable {
     public let avd: String
@@ -132,8 +169,8 @@ public final class EmulatorManager: Sendable {
     }
 
     /// Launches a headless (window hidden) emulator with the gRPC control channel
-    /// enabled and host GPU rendering. Output is appended to
-    /// `logFileURL(forAvd:)`.
+    /// enabled and the chosen graphics mode (`-gpu host` by default). Output is
+    /// appended to `logFileURL(forAvd:)`.
     ///
     /// Boots like Android Studio's Quick Boot: from the AVD's quick-boot
     /// snapshot when it has one, saving a fresh one on a clean exit (the
@@ -158,14 +195,16 @@ public final class EmulatorManager: Sendable {
         grpcPort: Int,
         audioEnabled: Bool = true,
         coldBoot: Bool = false,
-        grpcTokenAuth: Bool = false
+        grpcTokenAuth: Bool = false,
+        graphicsMode: EmulatorGraphicsMode = .hardware
     ) throws -> Process {
         let arguments = Self.launchArguments(
             avd: avd,
             grpcPort: grpcPort,
             audioEnabled: audioEnabled,
             coldBoot: coldBoot,
-            grpcTokenAuth: grpcTokenAuth
+            grpcTokenAuth: grpcTokenAuth,
+            graphicsMode: graphicsMode
         )
         let process: Process
         do {
@@ -196,15 +235,18 @@ public final class EmulatorManager: Sendable {
         grpcPort: Int,
         audioEnabled: Bool,
         coldBoot: Bool,
-        grpcTokenAuth: Bool = false
+        grpcTokenAuth: Bool = false,
+        graphicsMode: EmulatorGraphicsMode = .hardware
     ) -> [String] {
         var arguments = [
             "-avd", avd,
             "-grpc", "\(grpcPort)",
-            "-gpu", "host",
+        ]
+        arguments.append(contentsOf: graphicsMode.emulatorArguments)
+        arguments.append(contentsOf: [
             "-no-boot-anim",
             "-qt-hide-window",
-        ]
+        ])
         if grpcTokenAuth {
             arguments.append("-grpc-use-token")
         }

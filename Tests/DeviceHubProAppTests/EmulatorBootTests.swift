@@ -388,4 +388,37 @@ final class EmulatorBootTests: XCTestCase {
         XCTAssertFalse(model.isBusy)
         XCTAssertEqual(emulator.launches.count, 1, "an attach launches nothing")
     }
+
+    /// Boot passes the configured graphics mode's flags to the emulator binary.
+    func testBootUsesConfiguredGraphicsMode() async throws {
+        for (mode, expectedFlags) in [
+            (EmulatorGraphicsMode.hardwareWithoutVulkan, "-gpu host -feature -Vulkan"),
+            (EmulatorGraphicsMode.software, "-gpu software"),
+        ] {
+            let target = "Graphics_\(mode.rawValue)_\(UUID().uuidString.prefix(6))"
+            let emulator = try makeStubEmulator(avds: [target])
+            let (adb, _) = try slowPostBootAdb(avd: target)
+            let model = AppModel.testing(adb: adb.client, emulator: emulator.manager)
+            addTeardownBlock { @MainActor in model.inventory.stopDeviceLifecycle() }
+            fastBoots(model)
+            model.setEmulatorGraphicsMode(mode)
+
+            let outcome = await model.boot.bootEmulator(
+                avd: target,
+                coldBoot: false,
+                manager: emulator.manager,
+                adbClient: adb.client,
+                launched: {},
+                progress: { _ in }
+            )
+            guard case .booted = outcome else {
+                return XCTFail("expected .booted for \(mode), got \(outcome)")
+            }
+            let argv = try XCTUnwrap(emulator.launches.last)
+            XCTAssertTrue(
+                argv.contains(expectedFlags),
+                "expected \(expectedFlags) in launch argv: \(argv)"
+            )
+        }
+    }
 }

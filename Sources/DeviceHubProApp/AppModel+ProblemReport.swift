@@ -197,6 +197,7 @@ extension AppModel {
             customEmulatorBinary: !preferences.emulatorBinaryPath.isEmpty,
             customSDKFolder: !preferences.androidSDKPath.isEmpty,
             emulatorAudio: preferences.emulatorAudioMode.rawValue,
+            emulatorGraphics: preferences.emulatorGraphicsMode.rawValue,
             autoRepairAvdDisplay: preferences.autoRepairAvdDisplay,
             localNetworkInUse: preferences.localNetworkInUse,
             showPhysicalAppleDevices: preferences.showPhysicalAppleDevices,

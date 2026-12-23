@@ -144,6 +144,8 @@ public struct ProblemReport: Codable, Sendable, Equatable {
         public var customSDKFolder: Bool
         /// `EmulatorAudioMode`'s raw value.
         public var emulatorAudio: String
+        /// `EmulatorGraphicsMode`'s raw value.
+        public var emulatorGraphics: String?
         public var autoRepairAvdDisplay: Bool
         public var localNetworkInUse: Bool
         public var showPhysicalAppleDevices: Bool
@@ -156,6 +158,7 @@ public struct ProblemReport: Codable, Sendable, Equatable {
             customEmulatorBinary: Bool,
             customSDKFolder: Bool,
             emulatorAudio: String,
+            emulatorGraphics: String? = nil,
             autoRepairAvdDisplay: Bool,
             localNetworkInUse: Bool,
             showPhysicalAppleDevices: Bool,
@@ -167,6 +170,7 @@ public struct ProblemReport: Codable, Sendable, Equatable {
             self.customEmulatorBinary = customEmulatorBinary
             self.customSDKFolder = customSDKFolder
             self.emulatorAudio = emulatorAudio
+            self.emulatorGraphics = emulatorGraphics
             self.autoRepairAvdDisplay = autoRepairAvdDisplay
             self.localNetworkInUse = localNetworkInUse
             self.showPhysicalAppleDevices = showPhysicalAppleDevices

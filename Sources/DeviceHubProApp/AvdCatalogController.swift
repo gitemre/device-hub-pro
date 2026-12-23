@@ -303,7 +303,7 @@ final class AvdCatalogController {
     ///
     /// Studio's other differences are left alone: `PlayStore.enabled` (the
     /// emulator's handling of it is unchecked) and `hw.gpu.enabled`
-    /// (Device Hub Pro always launches with `-gpu host`).
+    /// (Device Hub Pro always passes `-gpu` via `EmulatorGraphicsMode`).
     nonisolated static func completeNewAvdConfig(
         avdName: String,
         deviceId: String,

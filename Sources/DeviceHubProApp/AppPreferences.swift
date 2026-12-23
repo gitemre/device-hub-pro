@@ -22,6 +22,7 @@ final class AppPreferences {
         static let keyboardForwardingEnabled = "keyboardForwardingEnabled"
         static let emulatorBinaryPath = "emulatorBinaryPath"
         static let emulatorAudioMode = "emulatorAudioMode"
+        static let emulatorGraphicsMode = "emulatorGraphicsMode"
         static let replayEnabled = "replayEnabled"
         static let replayWindowSeconds = "replayWindowSeconds"
         static let replayHintShown = "replayHintShown"
@@ -71,6 +72,7 @@ final class AppPreferences {
             keyboardForwardingEnabled,
             emulatorBinaryPath,
             emulatorAudioMode,
+            emulatorGraphicsMode,
             replayEnabled,
             replayWindowSeconds,
             replayHintShown,
@@ -130,6 +132,7 @@ final class AppPreferences {
     /// Custom emulator binary chosen in Settings ("" = system emulator).
     private(set) var emulatorBinaryPath: String
     private(set) var emulatorAudioMode: EmulatorAudioMode = .enabled
+    private(set) var emulatorGraphicsMode: EmulatorGraphicsMode = .hardware
     /// Whether the mirror feeds the in-memory replay ring. Persisted; on by
     /// default.
     private(set) var replayEnabled: Bool
@@ -349,6 +352,10 @@ final class AppPreferences {
            let mode = EmulatorAudioMode(rawValue: raw) {
             emulatorAudioMode = mode
         }
+        if let raw = defaults.string(forKey: Keys.emulatorGraphicsMode),
+           let mode = EmulatorGraphicsMode(rawValue: raw) {
+            emulatorGraphicsMode = mode
+        }
     }
 
     // MARK: - Replay window
@@ -493,6 +500,11 @@ final class AppPreferences {
     func setEmulatorAudioMode(_ mode: EmulatorAudioMode) {
         emulatorAudioMode = mode
         defaults.set(mode.rawValue, forKey: Keys.emulatorAudioMode)
+    }
+
+    func setEmulatorGraphicsMode(_ mode: EmulatorGraphicsMode) {
+        emulatorGraphicsMode = mode
+        defaults.set(mode.rawValue, forKey: Keys.emulatorGraphicsMode)
     }
 
     func markSoftKeyboardHintShown() {

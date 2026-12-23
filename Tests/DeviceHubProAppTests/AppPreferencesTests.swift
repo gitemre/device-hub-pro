@@ -18,6 +18,7 @@ final class AppPreferencesTests: XCTestCase {
             "keyboardForwardingEnabled",
             "emulatorBinaryPath",
             "emulatorAudioMode",
+            "emulatorGraphicsMode",
             "replayEnabled",
             "replayWindowSeconds",
             "replayHintShown",
@@ -151,6 +152,7 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(preferences.keyboardForwardingEnabled, "Keyboard Capture starts off, as in Device Hub")
         XCTAssertEqual(preferences.emulatorBinaryPath, "")
         XCTAssertEqual(preferences.emulatorAudioMode, .enabled)
+        XCTAssertEqual(preferences.emulatorGraphicsMode, .hardware)
         XCTAssertTrue(preferences.replayEnabled)
         XCTAssertEqual(preferences.replayWindowSeconds, 30)
         XCTAssertFalse(preferences.clipboardAutoSyncEnabled)
@@ -178,6 +180,7 @@ final class AppPreferencesTests: XCTestCase {
         defaults.set(false, forKey: "keyboardForwardingEnabled")
         defaults.set("/opt/android/emulator/emulator", forKey: "emulatorBinaryPath")
         defaults.set("inApp", forKey: "emulatorAudioMode")
+        defaults.set("hardwareWithoutVulkan", forKey: "emulatorGraphicsMode")
         defaults.set(false, forKey: "replayEnabled")
         defaults.set(60.0, forKey: "replayWindowSeconds")
         defaults.set(true, forKey: "clipboardAutoSync")
@@ -189,6 +192,7 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(preferences.keyboardForwardingEnabled)
         XCTAssertEqual(preferences.emulatorBinaryPath, "/opt/android/emulator/emulator")
         XCTAssertEqual(preferences.emulatorAudioMode, .inApp)
+        XCTAssertEqual(preferences.emulatorGraphicsMode, .hardwareWithoutVulkan)
         XCTAssertFalse(preferences.replayEnabled)
         XCTAssertEqual(preferences.replayWindowSeconds, 60)
         XCTAssertTrue(preferences.clipboardAutoSyncEnabled)
@@ -237,6 +241,13 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(AppPreferences(defaults: defaults).emulatorAudioMode, .enabled)
     }
 
+    func testUnknownGraphicsModeFallsBackToHardware() {
+        let defaults = UserDefaults.scratch()
+        defaults.set("turbo", forKey: "emulatorGraphicsMode")
+
+        XCTAssertEqual(AppPreferences(defaults: defaults).emulatorGraphicsMode, .hardware)
+    }
+
     /// Each setter stores its value under its key with the type the app
     /// always wrote, so an older or newer build reads it back.
     func testSettersPersistUnderTheSameKeysAndTypes() {
@@ -248,6 +259,7 @@ final class AppPreferencesTests: XCTestCase {
         preferences.setKeyboardForwarding(false)
         preferences.setEmulatorBinaryPath("/opt/android/emulator/emulator")
         preferences.setEmulatorAudioMode(.disabled)
+        preferences.setEmulatorGraphicsMode(.software)
         preferences.setReplayEnabled(false)
         preferences.setReplayWindowSeconds(15)
         preferences.setClipboardAutoSync(true)
@@ -257,10 +269,12 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: "keyboardForwardingEnabled") as? Bool, false)
         XCTAssertEqual(defaults.string(forKey: "emulatorBinaryPath"), "/opt/android/emulator/emulator")
         XCTAssertEqual(defaults.string(forKey: "emulatorAudioMode"), "disabled")
+        XCTAssertEqual(defaults.string(forKey: "emulatorGraphicsMode"), "software")
         XCTAssertEqual(defaults.object(forKey: "replayEnabled") as? Bool, false)
         XCTAssertEqual(defaults.object(forKey: "replayWindowSeconds") as? Double, 15)
         XCTAssertEqual(defaults.object(forKey: "clipboardAutoSync") as? Bool, true)
         XCTAssertEqual(preferences.emulatorAudioMode, .disabled)
+        XCTAssertEqual(preferences.emulatorGraphicsMode, .software)
         XCTAssertEqual(preferences.replayWindowSeconds, 15)
     }
 
@@ -367,6 +381,7 @@ final class AppPreferencesTests: XCTestCase {
         first.preferences.setKeyboardForwarding(false)
         first.setEmulatorBinaryPath("/opt/android/emulator/emulator")
         first.setEmulatorAudioMode(.disabled)
+        first.setEmulatorGraphicsMode(.hardwareWithoutVulkan)
         first.workspace.media.setReplayEnabled(false)
         first.workspace.media.setReplayWindowSeconds(60)
         first.workspace.clipboard.setAutoSync(true, physical: first.workspace.mirror.activePhysicalSession)
@@ -378,6 +393,7 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(relaunched.preferences.keyboardForwardingEnabled)
         XCTAssertEqual(relaunched.preferences.emulatorBinaryPath, "/opt/android/emulator/emulator")
         XCTAssertEqual(relaunched.preferences.emulatorAudioMode, .disabled)
+        XCTAssertEqual(relaunched.preferences.emulatorGraphicsMode, .hardwareWithoutVulkan)
         XCTAssertFalse(relaunched.preferences.replayEnabled)
         XCTAssertEqual(relaunched.preferences.replayWindowSeconds, 60)
         XCTAssertTrue(relaunched.preferences.clipboardAutoSyncEnabled)

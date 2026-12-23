@@ -58,6 +58,54 @@ final class EmulatorLaunchTests: XCTestCase {
         XCTAssertEqual(secured.firstIndex(of: "-grpc").map { secured[$0 + 1] }, "8554")
     }
 
+    func testGraphicsModesMapToExpectedEmulatorFlags() {
+        let hardware = EmulatorManager.launchArguments(
+            avd: "Pixel_10_Pro_Fold",
+            grpcPort: 8554,
+            audioEnabled: true,
+            coldBoot: false,
+            graphicsMode: .hardware
+        )
+        XCTAssertEqual(hardware, [
+            "-avd", "Pixel_10_Pro_Fold",
+            "-grpc", "8554",
+            "-gpu", "host",
+            "-no-boot-anim",
+            "-qt-hide-window",
+        ])
+
+        let noVulkan = EmulatorManager.launchArguments(
+            avd: "Pixel_10_Pro_Fold",
+            grpcPort: 8554,
+            audioEnabled: true,
+            coldBoot: false,
+            graphicsMode: .hardwareWithoutVulkan
+        )
+        XCTAssertEqual(noVulkan, [
+            "-avd", "Pixel_10_Pro_Fold",
+            "-grpc", "8554",
+            "-gpu", "host",
+            "-feature", "-Vulkan",
+            "-no-boot-anim",
+            "-qt-hide-window",
+        ])
+
+        let software = EmulatorManager.launchArguments(
+            avd: "Pixel_10_Pro_Fold",
+            grpcPort: 8554,
+            audioEnabled: true,
+            coldBoot: false,
+            graphicsMode: .software
+        )
+        XCTAssertEqual(software, [
+            "-avd", "Pixel_10_Pro_Fold",
+            "-grpc", "8554",
+            "-gpu", "software",
+            "-no-boot-anim",
+            "-qt-hide-window",
+        ])
+    }
+
     // MARK: gRPC port reservation (F10)
 
     /// The emulator binds its gRPC port seconds after launch, so two launches

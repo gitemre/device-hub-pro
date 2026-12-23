@@ -227,6 +227,19 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                Picker("Graphics", selection: Binding(
+                    get: { model.preferences.emulatorGraphicsMode },
+                    set: { model.setEmulatorGraphicsMode($0) }
+                )) {
+                    ForEach(EmulatorGraphicsMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+
+                Text("Hardware (Default): uses your Mac's GPU with Vulkan. Hardware (No Vulkan): keeps hardware OpenGL ES while disabling guest Vulkan — try this if Chrome or apps show magenta blocks or missing text. Software: renders on the CPU. Applies to emulators started from Device Hub Pro; restart running emulators to take effect.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 LabeledContent("Emulator", value: model.activeEmulatorDescription)
 
                 HStack(spacing: 8) {
